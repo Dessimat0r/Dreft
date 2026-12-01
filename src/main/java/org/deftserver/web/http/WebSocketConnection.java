@@ -9,6 +9,7 @@ public class WebSocketConnection {
 
 	private final SocketChannel channel;
 	private final HttpProtocol protocol;
+	private boolean closing = false;
 
 	/** Wraps an upgraded WebSocket channel together with its owning protocol (used to marshal writes
 	 *  back onto the I/O-loop thread). */
@@ -45,6 +46,9 @@ public class WebSocketConnection {
 	 *  payload (run on the I/O-loop thread). Picks the 7-bit / 16-bit / 64-bit length encoding per
 	 *  RFC 6455 §5.2; a failed write tears the connection down. */
 	private void doWrite(byte firstByte, byte[] payload) {
+		if (closing || !channel.isOpen()) {
+			return;
+		}
 		int len = payload.length;
 		ByteBuffer frame;
 		if (len < 126) {
@@ -76,12 +80,18 @@ public class WebSocketConnection {
 
 	/** Closes the connection (sends a Close frame then tears down). Safe to call from any thread. */
 	public void close() {
-		protocol.getIOLoop().addCallback(this::doClose);
+		if (Thread.currentThread() == protocol.getIOLoop().getThread()) {
+			doClose();
+		} else {
+			protocol.getIOLoop().addCallback(this::doClose);
+		}
 	}
 
-	/** Sends a Close frame (status 1000, normal closure) then tears the channel down (run on the
-	 *  I/O-loop thread). */
 	private void doClose() {
+		if (closing || !channel.isOpen()) {
+			return;
+		}
+		closing = true;
 		ByteBuffer frame = ByteBuffer.allocate(4);
 		frame.put((byte) 0x88); // Close opcode + FIN
 		frame.put((byte) 2);    // Length = 2

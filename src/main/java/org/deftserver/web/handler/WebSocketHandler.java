@@ -56,7 +56,10 @@ public abstract class WebSocketHandler extends RequestHandler {
 			response.setHeader("Upgrade", "websocket");
 			response.setHeader("Connection", "Upgrade");
 			response.setHeader("Sec-WebSocket-Accept", acceptKey);
-			response.finish(); // flush response headers
+			response.finish();
+			if (!clientChannel.isOpen()) {
+				return;
+			}
 
 			WebSocketConnection wsConn = new WebSocketConnection(clientChannel, protocol);
 			protocol.upgradeToWebSocket(clientChannel, this, wsConn);

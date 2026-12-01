@@ -46,7 +46,25 @@ public class StaticContentHandler extends RequestHandler {
 	private java.nio.file.Path staticContentRoot;
 	private java.nio.file.Path cacheDir;
 
-	private final static java.util.concurrent.ConcurrentHashMap<String, Object> locks = new java.util.concurrent.ConcurrentHashMap<>();
+	private static final Object[] COMPRESS_LOCKS = new Object[256];
+	static {
+		for (int i = 0; i < COMPRESS_LOCKS.length; i++) {
+			COMPRESS_LOCKS[i] = new Object();
+		}
+	}
+	private static final int MAX_CACHE_ENTRIES = 4096;
+
+	private record SafePathEntry(File file, long checkedAt) {}
+
+	private record PreparedResponse(
+		int statusCode,
+		java.util.Map<String, String> headers,
+		String varyField,
+		byte[] body,
+		File streamFile,
+		long streamStart,
+		long streamLength
+	) {}
 
 	private static class FolderConfig {
 		final long lastCheck;
@@ -94,7 +112,7 @@ public class StaticContentHandler extends RequestHandler {
 	}
 
 	private final static java.util.concurrent.ConcurrentHashMap<String, FileMetadata> metadataCache = new java.util.concurrent.ConcurrentHashMap<>();
-	private final static java.util.concurrent.ConcurrentHashMap<String, File> pathSafetyCache = new java.util.concurrent.ConcurrentHashMap<>();
+	private final static java.util.concurrent.ConcurrentHashMap<String, SafePathEntry> pathSafetyCache = new java.util.concurrent.ConcurrentHashMap<>();
 
 	public static class MappedFileCacheEntry {
 		public final java.nio.MappedByteBuffer buffer;
@@ -122,6 +140,9 @@ public class StaticContentHandler extends RequestHandler {
 		try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file, "r")) {
 			java.nio.channels.FileChannel fc = raf.getChannel();
 			java.nio.MappedByteBuffer mbb = fc.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0L, len);
+			if (mmapCache.size() >= MAX_CACHE_ENTRIES) {
+				mmapCache.clear();
+			}
 			mmapCache.put(path, new MappedFileCacheEntry(mbb, lastMod));
 			return mbb.duplicate();
 		} catch (Exception e) {
@@ -183,6 +204,7 @@ public class StaticContentHandler extends RequestHandler {
 			configCache.clear();
 			metadataCache.clear();
 			pathSafetyCache.clear();
+			mmapCache.clear();
 		}
 	}
 
@@ -308,50 +330,43 @@ public class StaticContentHandler extends RequestHandler {
 	}
 
 	private static void compressFile(File src, File dest, String encoding) throws IOException {
-		File tempFile = new File(dest.getAbsolutePath() + ".tmp");
-		java.nio.file.Files.createDirectories(dest.getParentFile().toPath());
+		java.nio.file.Path parentDir = dest.getParentFile().toPath();
+		java.nio.file.Files.createDirectories(parentDir);
+		File tempFile = java.nio.file.Files.createTempFile(parentDir, dest.getName(), ".tmp").toFile();
 		try {
 			try (java.io.InputStream in = new java.io.BufferedInputStream(new java.io.FileInputStream(src));
 				 java.io.OutputStream out = new java.io.BufferedOutputStream(new java.io.FileOutputStream(tempFile))) {
-				
-				java.io.OutputStream compressionOut;
-				if ("gzip".equals(encoding)) {
-					compressionOut = new java.util.zip.GZIPOutputStream(out);
-				} else if ("zstd".equals(encoding)) {
-					if (HttpUtil.isZstdSupported()) {
-						compressionOut = HttpUtil.createZstdOutputStream(out);
-					} else {
-						throw new IOException("Zstd not supported");
+				java.io.OutputStream compressionOut = switch (encoding) {
+					case "gzip" -> new java.util.zip.GZIPOutputStream(out);
+					case "zstd" -> {
+						if (!HttpUtil.isZstdSupported()) {
+							throw new IOException("Zstd not supported");
+						}
+						yield HttpUtil.createZstdOutputStream(out);
 					}
-				} else if ("br".equals(encoding)) {
-					if (HttpUtil.isBrotliSupported()) {
-						compressionOut = HttpUtil.createBrotliOutputStream(out);
-					} else {
-						throw new IOException("Brotli not supported");
+					case "br" -> {
+						if (!HttpUtil.isBrotliSupported()) {
+							throw new IOException("Brotli not supported");
+						}
+						yield HttpUtil.createBrotliOutputStream(out);
 					}
-				} else {
-					throw new IllegalArgumentException("Unsupported encoding: " + encoding);
-				}
-				
+					default -> throw new IllegalArgumentException("Unsupported encoding: " + encoding);
+				};
 				try (java.io.OutputStream finalOut = compressionOut) {
-					byte[] buffer = new byte[8192];
-					int bytesRead;
-					while ((bytesRead = in.read(buffer)) != -1) {
-						finalOut.write(buffer, 0, bytesRead);
-					}
+					in.transferTo(finalOut);
 				}
 			}
 			try {
 				java.nio.file.Files.move(
-					tempFile.toPath(), 
-					dest.toPath(), 
-					java.nio.file.StandardCopyOption.REPLACE_EXISTING, 
+					tempFile.toPath(),
+					dest.toPath(),
+					java.nio.file.StandardCopyOption.REPLACE_EXISTING,
 					java.nio.file.StandardCopyOption.ATOMIC_MOVE
 				);
 			} catch (java.nio.file.AtomicMoveNotSupportedException amse) {
 				java.nio.file.Files.move(
-					tempFile.toPath(), 
-					dest.toPath(), 
+					tempFile.toPath(),
+					dest.toPath(),
 					java.nio.file.StandardCopyOption.REPLACE_EXISTING
 				);
 			}
@@ -455,26 +470,17 @@ public class StaticContentHandler extends RequestHandler {
 
 	private void serveOffLoop(final HttpRequest request, final HttpResponse response, final boolean hasBody) throws IOException {
 		if (response.getProtocol() == null) {
-			// Direct call (e.g. a unit test) — there is no I/O loop to offload onto, so run synchronously
-			// and let any HttpException (403/404/416) propagate, preserving the throw-on-error contract
-			// those tests rely on.
-			byte[][] bodyOut = new byte[1][];
-			File[] streamFile = new File[1];
-			long[] streamRange = new long[2];
-			perform(request, response, hasBody, bodyOut, streamFile, streamRange);
-			sendBody(response, bodyOut[0], streamFile[0], streamRange);
+			PreparedResponse prepared = perform(request, hasBody);
+			applyAndSend(response, prepared);
 			return;
 		}
 		final org.deftserver.io.IOLoop ioLoop = response.getProtocol().getIOLoop();
 		Thread.startVirtualThread(() -> {
-			final byte[][] bodyOut = new byte[1][];
-			final File[] streamFile = new File[1];
-			final long[] streamRange = new long[2];
 			try {
-				perform(request, response, hasBody, bodyOut, streamFile, streamRange); // OFF the loop: stat/realpath/read
+				PreparedResponse prepared = perform(request, hasBody);
 				ioLoop.addCallback(() -> {
 					try {
-						sendBody(response, bodyOut[0], streamFile[0], streamRange);
+						applyAndSend(response, prepared);
 					} catch (Exception e) {
 						logger.debug("static send failed: {}", e.getMessage());
 						try { response.getProtocol().closeChannel(response.getChannel()); } catch (Exception ignore) {}
@@ -489,18 +495,23 @@ public class StaticContentHandler extends RequestHandler {
 		});
 	}
 
-	/** Sends the prepared response body on the I/O-loop thread (raw — no gzip — preserving the headers
-	 *  perform() set), then finalises. A small body was pre-read off-loop into {@code body}; a larger one
-	 *  is streamed via the existing mmap/windowed {@code write(File)} path ({@code streamFile} set), whose
-	 *  per-window disk I/O stays on the loop but is bounded. */
-	private static void sendBody(HttpResponse response, byte[] body, File streamFile, long[] streamRange) throws IOException {
-		if (body != null) {
-			response.write(java.nio.ByteBuffer.wrap(body));
-		} else if (streamFile != null) {
-			if (streamRange[1] > 0) {
-				response.write(streamFile, streamRange[0], streamRange[1]);
+	private static void applyAndSend(HttpResponse response, PreparedResponse prepared) {
+		if (prepared.statusCode() != 200) {
+			response.setStatusCode(prepared.statusCode());
+		}
+		for (java.util.Map.Entry<String, String> e : prepared.headers().entrySet()) {
+			response.setHeader(e.getKey(), e.getValue());
+		}
+		if (prepared.varyField() != null) {
+			response.addVary(prepared.varyField());
+		}
+		if (prepared.body() != null) {
+			response.write(java.nio.ByteBuffer.wrap(prepared.body()));
+		} else if (prepared.streamFile() != null) {
+			if (prepared.streamLength() > 0) {
+				response.write(prepared.streamFile(), prepared.streamStart(), prepared.streamLength());
 			} else {
-				response.write(streamFile);
+				response.write(prepared.streamFile());
 			}
 		}
 		response.finish();
@@ -534,17 +545,24 @@ public class StaticContentHandler extends RequestHandler {
 	 * @param response the <code>HttpResponse</code> 
 	 * @param hasBody <code>true</code> to write the message body; <code>false</code> oth	erwise.
 	 */
-	private void perform(final HttpRequest request, final HttpResponse response, boolean hasBody, byte[][] bodyOut, File[] streamFile, long[] streamRange) throws IOException {
-		logger.debug("req: {}, resp: {}, body: {}", request, response, hasBody);
+	private PreparedResponse perform(final HttpRequest request, boolean hasBody) throws IOException {
+		logger.debug("req: {}, body: {}", request, hasBody);
 		final String path = request.getRequestedPath();
 		final String safePath = org.deftserver.util.HttpUtil.escapeHtml(path);
-		File file = pathSafetyCache.get(path);
-		if (file == null) {
-			Path requested = Path.of(path.substring(1)).normalize();	// remove the leading '/'
-			if (requested.startsWith("..") || path.contains("\0")) {
-				throw new HttpException(403, "Forbidden", "Requested resource: <tt>" + safePath +  "</tt> is not allowed.");
-			}
-			
+		if (path.contains("\0")) {
+			throw new HttpException(403, "Forbidden", "Requested resource: <tt>" + safePath + "</tt> is not allowed.");
+		}
+		Path requested = Path.of(path.substring(1)).normalize();
+		if (requested.startsWith("..")) {
+			throw new HttpException(403, "Forbidden", "Requested resource: <tt>" + safePath + "</tt> is not allowed.");
+		}
+		String normalizedKey = requested.toString();
+		long now = System.currentTimeMillis();
+		SafePathEntry cachedPath = pathSafetyCache.get(normalizedKey);
+		File file;
+		if (cachedPath != null && now - cachedPath.checkedAt() < 1500) {
+			file = cachedPath.file();
+		} else {
 			file = requested.toFile();
 			if (staticContentDir != null && staticContentRoot != null) {
 				File candidate = null;
@@ -562,16 +580,12 @@ public class StaticContentHandler extends RequestHandler {
 				}
 
 				if (candidate != null) {
-					// Resolve symlinks (toRealPath) on BOTH sides before the boundary check: a
-					// lexical normalize() would let a symlink inside the webroot that points outside
-					// it (e.g. link -> /etc) escape the root. Compare real paths instead.
 					Path fileReal;
 					Path rootReal;
 					try {
 						fileReal = candidate.toPath().toRealPath();
 						rootReal = staticContentRoot.toRealPath();
 					} catch (IOException e) {
-						// Can't safely resolve the path — deny rather than risk an escape.
 						throw new HttpException(403, "Forbidden", "Requested resource: <tt>" + safePath + "</tt> is not allowed.");
 					}
 					if (!fileReal.startsWith(rootReal)) {
@@ -579,10 +593,23 @@ public class StaticContentHandler extends RequestHandler {
 					}
 				}
 			}
-			if (file.exists()) {
-				pathSafetyCache.put(path, file);
+			if (file.exists() && file.isFile()) {
+				if (pathSafetyCache.size() >= MAX_CACHE_ENTRIES) {
+					pathSafetyCache.clear();
+				}
+				pathSafetyCache.put(normalizedKey, new SafePathEntry(file, now));
 			}
 		}
+
+		if (!file.exists()) {
+			throw new HttpException(404, "Not Found", "Requested resource: <tt>" + safePath + "</tt> was not found.");
+		}
+		if (!file.isFile()) {
+			throw new HttpException(403, "Forbidden", "Requested resource: <tt>" + safePath + "</tt> is not allowed.");
+		}
+
+		java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+		String varyField = null;
 
 		logger.debug("file: {}", file);
 		File serveFile = file;
@@ -706,14 +733,10 @@ public class StaticContentHandler extends RequestHandler {
 				
 				if (!cachedFile.exists() || cachedFile.lastModified() < file.lastModified()) {
 					String canonicalPath = cachedFile.getCanonicalPath();
-					Object lock = locks.computeIfAbsent(canonicalPath, k -> new Object());
+					Object lock = COMPRESS_LOCKS[Math.floorMod(canonicalPath.hashCode(), COMPRESS_LOCKS.length)];
 					synchronized (lock) {
-						try {
-							if (!cachedFile.exists() || cachedFile.lastModified() < file.lastModified()) {
-								compressFile(file, cachedFile, chosenEncoding);
-							}
-						} finally {
-							locks.remove(canonicalPath, lock);
+						if (!cachedFile.exists() || cachedFile.lastModified() < file.lastModified()) {
+							compressFile(file, cachedFile, chosenEncoding);
 						}
 					}
 				}
@@ -727,8 +750,8 @@ public class StaticContentHandler extends RequestHandler {
 				} else {
 					baseEtagSuffix = "-" + chosenEncoding;
 				}
-				response.setHeader("Content-Encoding", chosenEncoding);
-				response.addVary("Accept-Encoding");
+				headers.put("Content-Encoding", chosenEncoding);
+				varyField = "Accept-Encoding";
 			} catch (IOException e) {
 				logger.error("Failed to resolve or compress file: {}", file, e);
 				serveFile = file;
@@ -737,15 +760,11 @@ public class StaticContentHandler extends RequestHandler {
 		}
 
 		String absPath = file.getAbsolutePath();
-		long now = System.currentTimeMillis();
 		FileMetadata meta = metadataCache.get(absPath);
 		if (meta == null || now - meta.lastChecked >= 1500) {
 			long lastModified = file.lastModified();
 			if (meta == null || meta.lastModified != lastModified) {
 				String lastModifiedStr = org.deftserver.util.DateUtil.formatToRFC1123((lastModified / 1000) * 1000);
-				// Fresh-digest overload, NOT the per-IOLoop shared MessageDigest: static serving runs this on
-				// a virtual thread off the I/O loop (and several may run concurrently), so a shared,
-				// non-thread-safe MessageDigest would be corrupted by concurrent use.
 				String etagValue = org.deftserver.util.HttpUtil.getEtag(file);
 				String filename = file.getName();
 				int dot = filename.lastIndexOf('.');
@@ -768,6 +787,9 @@ public class StaticContentHandler extends RequestHandler {
 					}
 				}
 				meta = new FileMetadata(lastModified, lastModifiedStr, etagValue, resolvedMime, file.length(), now);
+				if (metadataCache.size() >= MAX_CACHE_ENTRIES) {
+					metadataCache.clear();
+				}
 				metadataCache.put(absPath, meta);
 			} else {
 				meta = new FileMetadata(meta.lastModified, meta.lastModifiedStr, meta.etag, meta.mimeType, meta.length, now);
@@ -776,9 +798,9 @@ public class StaticContentHandler extends RequestHandler {
 		}
 
 		final long lastModifiedSec = (meta.lastModified / 1000) * 1000;
-		response.setHeader("Last-Modified", meta.lastModifiedStr);
-		response.setHeader("Cache-Control", "public");
-		response.setHeader("Accept-Ranges", "bytes");
+		headers.put("Last-Modified", meta.lastModifiedStr);
+		headers.put("Cache-Control", "public");
+		headers.put("Accept-Ranges", "bytes");
 
 		String etag = meta.etag;
 		if (!etag.isEmpty()) {
@@ -789,7 +811,7 @@ public class StaticContentHandler extends RequestHandler {
 					etag = etag + baseEtagSuffix;
 				}
 			}
-			response.setHeader("ETag", etag);
+			headers.put("ETag", etag);
 		}
 
 		String mimeType = meta.mimeType;
@@ -801,7 +823,7 @@ public class StaticContentHandler extends RequestHandler {
 				mimeType += "; charset=utf-8";
 			}
 		}
-		response.setHeader("Content-Type", mimeType);
+		headers.put("Content-Type", mimeType);
 
 		final String ifMatch = request.getHeader("If-Match");
 		final String ifNoneMatch = request.getHeader("If-None-Match");
@@ -811,36 +833,32 @@ public class StaticContentHandler extends RequestHandler {
 		if (ifMatch != null && !etag.isEmpty()) {
 			String im = ifMatch.trim();
 			if (!im.equals("*") && !etagListContains(im, etag, true)) {
-				response.setStatusCode(412);
 				logger.debug("if-match precondition failed");
-				return;
+				return new PreparedResponse(412, headers, varyField, null, null, 0, 0);
 			}
 		}
 
 		if (ifUnmodifiedSince != null && ifMatch == null) {
 			long ius = parseHttpDateOrEpoch(ifUnmodifiedSince);
 			if (ius != -1 && lastModifiedSec > ius) {
-				response.setStatusCode(412);
 				logger.debug("if-unmodified-since precondition failed");
-				return;
+				return new PreparedResponse(412, headers, varyField, null, null, 0, 0);
 			}
 		}
 
 		if (ifNoneMatch != null && !etag.isEmpty()) {
 			String clientEtag = ifNoneMatch.trim();
 			if (clientEtag.equals("*") || etagListContains(clientEtag, etag, false)) {
-				response.setStatusCode(304);
 				logger.debug("not modified (etag matched)");
-				return;
+				return new PreparedResponse(304, headers, varyField, null, null, 0, 0);
 			}
 		}
 
 		if (ifModifiedSince != null && ifNoneMatch == null) {
 			long ims = parseHttpDateOrEpoch(ifModifiedSince);
 			if (ims != -1 && lastModifiedSec <= ims) {
-				response.setStatusCode(304);
 				logger.debug("not modified");
-				return;
+				return new PreparedResponse(304, headers, varyField, null, null, 0, 0);
 			}
 		}
 
@@ -890,58 +908,50 @@ public class StaticContentHandler extends RequestHandler {
 				
 				if (valid) {
 					if (start < 0 || start >= fileLength || end < start) {
-						response.setStatusCode(416);
-						response.setHeader("Content-Range", "bytes */" + fileLength);
-						response.setHeader("Content-Length", "0");
-						return;
+						headers.put("Content-Range", "bytes */" + fileLength);
+						headers.put("Content-Length", "0");
+						return new PreparedResponse(416, headers, varyField, null, null, 0, 0);
 					}
 					
 					if (end >= fileLength) {
 						end = fileLength - 1;
 					}
 					long rangeLength = end - start + 1;
-					response.setStatusCode(206);
-					response.setHeader("Content-Range", "bytes " + start + "-" + end + "/" + fileLength);
-					response.setHeader("Content-Length", String.valueOf(rangeLength));
+					headers.put("Content-Range", "bytes " + start + "-" + end + "/" + fileLength);
+					headers.put("Content-Length", String.valueOf(rangeLength));
 					if (hasBody) {
 						if (rangeLength <= OFFLOAD_HEAP_READ_MAX) {
-							// Read the requested range OFF the loop into a heap buffer; the loop sends it raw.
 							byte[] rangeBytes = new byte[(int) rangeLength];
 							try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(serveFile, "r")) {
 								raf.seek(start);
 								raf.readFully(rangeBytes);
 							}
-							bodyOut[0] = rangeBytes;
+							return new PreparedResponse(206, headers, varyField, rangeBytes, null, 0, 0);
 						} else {
-							// Large range — stream via the existing mmap/windowed path on the loop.
-							streamFile[0] = serveFile;
-							streamRange[0] = start;
-							streamRange[1] = rangeLength;
+							return new PreparedResponse(206, headers, varyField, null, serveFile, start, rangeLength);
 						}
 					}
-					return;
+					return new PreparedResponse(206, headers, varyField, null, null, 0, 0);
 				}
 			}
 		}
 
 		if (hasBody) {
-			// Read the file body OFF the loop into a heap buffer; the loop sends it raw (write(ByteBuffer)
-			// flushes headers+body without gzip — static manages its own .dreft-cfg compression). The
-			// Content-Length the existing code set stays authoritative. Large files keep the existing
-			// mmap/windowed serving (bounded per-window) rather than reading the whole thing into heap.
-			response.setHeader("Content-Length", String.valueOf(serveFile.length()));
 			if (TEST_STATIC_READ_DELAY_MS > 0) {
-				// Test hook only: simulate a slow disk read so a probe can verify the loop stays live.
 				try { Thread.sleep(TEST_STATIC_READ_DELAY_MS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
 			}
-			if (serveFile.length() <= OFFLOAD_HEAP_READ_MAX) {
-				bodyOut[0] = java.nio.file.Files.readAllBytes(serveFile.toPath());
+			long len = serveFile.length();
+			if (len <= OFFLOAD_HEAP_READ_MAX) {
+				byte[] body = java.nio.file.Files.readAllBytes(serveFile.toPath());
+				headers.put("Content-Length", String.valueOf(body.length));
+				return new PreparedResponse(200, headers, varyField, body, null, 0, 0);
 			} else {
-				streamFile[0] = serveFile;
-				streamRange[1] = -1; // full file (not a range)
+				headers.put("Content-Length", String.valueOf(len));
+				return new PreparedResponse(200, headers, varyField, null, serveFile, 0, -1);
 			}
 		} else {
-			response.setHeader("Content-Length", String.valueOf(serveFile.length()));
+			headers.put("Content-Length", String.valueOf(serveFile.length()));
+			return new PreparedResponse(200, headers, varyField, null, null, 0, 0);
 		}
 	}
 

@@ -45,22 +45,36 @@ public class Cookie {
 		if (name == null || isBlank(name)) {
 			throw new IllegalArgumentException("Cookie name cannot be null or empty");
 		}
-		rejectControlChars("Cookie name", name);
+		validateCookieName(name);
 		rejectControlChars("Cookie value", value);
 		this.name = name;
 		this.value = value;
 	}
 
-	/**
-	 * Rejects characters that would let an attacker break out of the Set-Cookie header and
-	 * inject additional attributes/headers/response data. Blocks control characters (CR/LF/NUL),
-	 * semicolons (attribute separator), commas, and other HTTP-illegal characters.
-	 */
+	private static void validateCookieName(String name) {
+		for (int i = 0; i < name.length(); i++) {
+			char c = name.charAt(i);
+			if (!isTokenChar(c)) {
+				throw new IllegalArgumentException("Cookie name contains an illegal character");
+			}
+		}
+	}
+
+	private static boolean isTokenChar(char c) {
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return true;
+		}
+		return switch (c) {
+			case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~' -> true;
+			default -> false;
+		};
+	}
+
 	private static void rejectControlChars(String field, String s) {
 		if (s == null) return;
 		for (int i = 0; i < s.length(); i++) {
 			char c = s.charAt(i);
-			if (c < 0x20 || c == 0x7f || c == ';' || c == ',') {
+			if (c < 0x20 || c >= 0x7f || c == ';' || c == ',') {
 				throw new IllegalArgumentException(field + " contains an illegal character");
 			}
 		}

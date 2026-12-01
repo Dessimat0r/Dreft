@@ -157,56 +157,19 @@ public class Http2Response extends HttpResponse {
 
 	@Override
 	public long write(File file) {
-		long len = file.length();
-		runOnLoop(() -> {
-			if (!headersCreated) {
-				sendHeaders(false, len); // advertise the exact file length
-			}
-			if (isBodySuppressed()) {
-				return;
-			}
-			try (java.io.FileInputStream fis = new java.io.FileInputStream(file)) {
-				byte[] buf = new byte[16384];
-				int read;
-				while ((read = fis.read(buf)) != -1) {
-					byte[] data = new byte[read];
-					System.arraycopy(buf, 0, data, 0, read);
-					connection.sendData(stream.streamId, data, false);
-				}
-			} catch (IOException e) {
-				throw new java.io.UncheckedIOException(e);
-			}
-		});
-		return file.length();
+		return write(file, 0L, file.length());
 	}
 
 	@Override
 	public long write(File file, long start, long length) {
 		runOnLoop(() -> {
 			if (!headersCreated) {
-				sendHeaders(false, length); // advertise the exact range length
+				sendHeaders(false, length);
 			}
 			if (isBodySuppressed()) {
 				return;
 			}
-			try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file, "r")) {
-				raf.seek(start);
-				byte[] buf = new byte[16384];
-				long remaining = length;
-				while (remaining > 0) {
-					int toRead = (int) Math.min(buf.length, remaining);
-					int read = raf.read(buf, 0, toRead);
-					if (read == -1) {
-						break;
-					}
-					byte[] data = new byte[read];
-					System.arraycopy(buf, 0, data, 0, read);
-					connection.sendData(stream.streamId, data, false);
-					remaining -= read;
-				}
-			} catch (IOException e) {
-				throw new java.io.UncheckedIOException(e);
-			}
+			connection.sendFile(stream.streamId, file, start, length);
 		});
 		return length;
 	}

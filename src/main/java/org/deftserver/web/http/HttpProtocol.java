@@ -53,6 +53,7 @@ public class HttpProtocol implements IOHandler {
 		int keepAliveRequestCount;
 		FileStreamState fileStream;
 		java.net.InetAddress ip;
+		long pendingFrameBytes;
 	}
 
 	private final Map<SocketChannel, ChannelState> connectionStates = new ConcurrentHashMap<>();
@@ -727,7 +728,7 @@ public class HttpProtocol implements IOHandler {
 			ioLoop.addTimeout(headerTimeout);
 			if (isSslConnection) {
 				logger.debug("SSL enabled: instantiating SSLSessionHandler");
-				SSLSessionHandler handler = new SSLSessionHandler(clientChannel, sslContext, ioLoop);
+				SSLSessionHandler handler = new SSLSessionHandler(clientChannel, sslContext, ioLoop, () -> closeChannel(clientChannel));
 				putSslSessionHandler(clientChannel, handler);
 				handler.handshake();
 			}
@@ -1323,18 +1324,31 @@ public class HttpProtocol implements IOHandler {
 
 	private void enqueueOrWriteFrame(SocketChannel channel, ByteBuffer toSend, boolean owned) throws IOException {
 		java.util.ArrayDeque<ByteBuffer> q = pendingFrameWrites.get(channel);
+		ChannelState state = getOrNewState(channel);
 		if (q != null && !q.isEmpty()) {
+			int add = toSend.remaining();
+			if (state.pendingFrameBytes + add > MAX_WS_FRAME_PAYLOAD) {
+				closeChannel(channel);
+				return;
+			}
 			q.addLast(owned ? toSend : copyRemaining(toSend));
+			state.pendingFrameBytes += add;
 			armWriteTimeout(channel);
 			return;
 		}
 		channel.write(toSend);
 		if (toSend.hasRemaining()) {
+			int rem = toSend.remaining();
+			if (state.pendingFrameBytes + rem > MAX_WS_FRAME_PAYLOAD) {
+				closeChannel(channel);
+				return;
+			}
 			if (q == null) {
 				q = new java.util.ArrayDeque<>();
 				pendingFrameWrites.put(channel, q);
 			}
 			q.addLast(owned ? toSend : copyRemaining(toSend));
+			state.pendingFrameBytes += rem;
 			ioLoop.updateHandler(channel, SelectionKey.OP_READ | SelectionKey.OP_WRITE);
 			armWriteTimeout(channel);
 		}
@@ -1355,15 +1369,24 @@ public class HttpProtocol implements IOHandler {
 		if (q == null) {
 			return true;
 		}
+		ChannelState state = getState(channel);
 		while (!q.isEmpty()) {
 			ByteBuffer head = q.peekFirst();
+			int before = head.remaining();
 			channel.write(head);
+			int drained = before - head.remaining();
+			if (state != null && drained > 0) {
+				state.pendingFrameBytes = Math.max(0L, state.pendingFrameBytes - drained);
+			}
 			if (head.hasRemaining()) {
-				return false; // socket buffer full again — resume on the next OP_WRITE
+				return false;
 			}
 			q.removeFirst();
 		}
 		pendingFrameWrites.remove(channel);
+		if (state != null) {
+			state.pendingFrameBytes = 0;
+		}
 		return true;
 	}
 
@@ -1401,7 +1424,8 @@ public class HttpProtocol implements IOHandler {
 				} while (written > 0 && mbb.hasRemaining());
 			}
 			if (mbb.hasRemaining()) {
-				key.interestOps(SelectionKey.OP_WRITE); // send buffer full — resume on next OP_WRITE
+				key.interestOps(SelectionKey.OP_WRITE);
+				armWriteTimeout(channel);
 				return bytesWritten;
 			}
 			FileStreamState fs = getFileStream(channel);
@@ -1410,17 +1434,17 @@ public class HttpProtocol implements IOHandler {
 				MappedByteBuffer next = fs.fc.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, fs.pos, windowLen);
 				fs.pos += windowLen;
 				IOLoop.setAttachment(key, next);
-				// loop to write the next window
 			} else {
 				SSLSessionHandler sslHandler = getSslSessionHandler(channel);
 				if (sslHandler != null && sslHandler.hasPendingWrite()) {
 					key.interestOps(SelectionKey.OP_WRITE);
+					armWriteTimeout(channel);
 					return bytesWritten;
 				}
 				if (fs != null) {
-					closeFileStream(channel); // all windows sent — release the file handle
+					closeFileStream(channel);
 				}
-				handleConnectionIdle(key, channel);
+				finishDeferredWrite(key, channel);
 				return bytesWritten;
 			}
 		}
@@ -1476,6 +1500,7 @@ public class HttpProtocol implements IOHandler {
 		// If it doesn't fully drain, the body must wait for the next OP_WRITE.
 		if (!drainPendingResponsePrefix(channel)) {
 			key.interestOps(SelectionKey.OP_WRITE);
+			armWriteTimeout(channel);
 			return 0;
 		}
 		DynamicByteBuffer dbb = (DynamicByteBuffer) IOLoop.getAttachment(key);
@@ -1483,7 +1508,7 @@ public class HttpProtocol implements IOHandler {
 			logger.debug("pending data about to be written");
 		}
 		ByteBuffer toSend = dbb.getByteBuffer();
-		if (!toSend.isReadOnly()) toSend.flip(); // prepare for write
+		if (!toSend.isReadOnly()) toSend.flip();
 		long bytesWritten = 0;
 		if (toSend.hasRemaining()) {
 			int written = 0;
@@ -1502,16 +1527,17 @@ public class HttpProtocol implements IOHandler {
 			if (sslHandler != null && sslHandler.hasPendingWrite()) {
 				if (!toSend.isReadOnly()) toSend.compact();
 				key.interestOps(SelectionKey.OP_WRITE);
+				armWriteTimeout(channel);
 			} else {
 				if (logger.isDebugEnabled()) {
 					logger.debug("sent all data in toSend buffer");
 				}
-				// Honour a deferred Connection: close, otherwise re-register for the next request.
 				finishDeferredWrite(key, channel);
 			}
 		} else {
-			if (!toSend.isReadOnly()) toSend.compact(); // make room for more data be "read" in
+			if (!toSend.isReadOnly()) toSend.compact();
 			key.interestOps(SelectionKey.OP_WRITE);
+			armWriteTimeout(channel);
 		}
 		return bytesWritten;
 	}
@@ -1519,11 +1545,6 @@ public class HttpProtocol implements IOHandler {
 	/** Writes a plain {@link ByteBuffer} attached to the key (same completion semantics as
 	 *  {@link #writeDynamicByteBuffer}). */
 	private long writeByteBuffer(SelectionKey key, SocketChannel channel) throws IOException {
-		// The attached buffer is already in READ mode — every producer flips it before attaching — so
-		// write straight from it, advancing its position; a partial write simply resumes on the next
-		// OP_WRITE. (The old code flipped on entry, which DOUBLE-flipped an already-flipped buffer to
-		// limit=0 and silently dropped the whole body — e.g. a >1 MiB static file would hang the client
-		// until its timeout. It also compacted as if the buffer were a write-mode accumulator.)
 		ByteBuffer toSend = (ByteBuffer) IOLoop.getAttachment(key);
 		long bytesWritten = 0;
 		if (toSend.hasRemaining()) {
@@ -1536,13 +1557,14 @@ public class HttpProtocol implements IOHandler {
 			} while (written > 0 && toSend.hasRemaining());
 		}
 		if (toSend.hasRemaining()) {
-			key.interestOps(SelectionKey.OP_WRITE); // socket send buffer full — resume on next OP_WRITE
+			key.interestOps(SelectionKey.OP_WRITE);
+			armWriteTimeout(channel);
 		} else {
 			SSLSessionHandler sslHandler = getSslSessionHandler(channel);
 			if (sslHandler != null && sslHandler.hasPendingWrite()) {
-				key.interestOps(SelectionKey.OP_WRITE); // plaintext drained but TLS ciphertext still draining
+				key.interestOps(SelectionKey.OP_WRITE);
+				armWriteTimeout(channel);
 			} else {
-				// Honour a deferred Connection: close, otherwise re-register for the next request.
 				finishDeferredWrite(key, channel);
 			}
 		}
@@ -2060,8 +2082,12 @@ public class HttpProtocol implements IOHandler {
 			// Decrypt if SSL active
 			SSLSessionHandler sslHandler = getSslSessionHandler(clientChannel);
 			if (sslHandler != null) {
-				// Read into netReadBuf and unwrap
-				ByteBuffer netReadBuf = ByteBuffer.allocate(READ_BUFFER_SIZE);
+				int pktSize = sslHandler.getPacketBufferSize();
+				if (sslReadScratch == null || sslReadScratch.capacity() < pktSize) {
+					sslReadScratch = ByteBuffer.allocate(pktSize);
+				}
+				ByteBuffer netReadBuf = sslReadScratch;
+				netReadBuf.clear();
 				int read = clientChannel.read(netReadBuf);
 				if (read == -1) {
 					bytesRead = -1;
@@ -2069,14 +2095,16 @@ public class HttpProtocol implements IOHandler {
 					bytesRead = 0;
 				} else {
 					netReadBuf.flip();
-					// unwrap() already returns the plaintext flipped (read-ready); do NOT flip again —
-					// a second flip zeroes remaining() and silently drops every decrypted wss:// frame
-					// (the HTTP SSL read path at the top of getHttpRequest consumes unwrap()'s result
-					// directly for exactly this reason).
 					ByteBuffer appReadBuf = sslHandler.unwrap(netReadBuf);
 					if (appReadBuf.remaining() > buffer.remaining()) {
+						long needed = (long) buffer.position() + appReadBuf.remaining();
+						if (needed > MAX_WS_FRAME_PAYLOAD + 14) {
+							closeChannel(clientChannel);
+							return;
+						}
+						int newCap = (int) Math.min(MAX_WS_FRAME_PAYLOAD + 14, Math.max(needed, (long) buffer.capacity() * 2));
 						buffer.flip();
-						ByteBuffer temp = ByteBuffer.allocate(appReadBuf.remaining() + buffer.capacity());
+						ByteBuffer temp = ByteBuffer.allocate(newCap);
 						temp.put(buffer);
 						buffer = temp;
 						IOLoop.setAttachment(key, buffer);

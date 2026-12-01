@@ -33,11 +33,21 @@ public final class Hpack {
 			return false;
 		}
 
+		private static int utf8Length(String s) {
+			int len = s.length();
+			for (int i = 0; i < len; i++) {
+				if (s.charAt(i) >= 0x80) {
+					return s.getBytes(StandardCharsets.UTF_8).length;
+				}
+			}
+			return len;
+		}
+
 		public HeaderField(String name, String value) {
 			this.nameHadUppercase = hasUppercase(name);
 			this.name = this.nameHadUppercase ? name.toLowerCase(Locale.ROOT) : name;
 			this.value = value;
-			this.size = name.length() + value.length() + 32;
+			this.size = utf8Length(this.name) + utf8Length(value) + 32;
 		}
 
 		@Override
@@ -157,11 +167,14 @@ public final class Hpack {
 		}
 
 		private String getCachedOrNewString(byte[] raw) {
+			if (raw.length > 256) {
+				return new String(raw, StandardCharsets.UTF_8);
+			}
 			int hash = 0;
 			for (byte b : raw) {
 				hash = 31 * hash + b;
 			}
-			int index = Math.abs(hash) % stringCache.length;
+			int index = hash & (stringCache.length - 1);
 			byte[] cachedBytes = byteCache[index];
 			if (cachedBytes != null && java.util.Arrays.equals(cachedBytes, raw)) {
 				return stringCache[index];
@@ -174,9 +187,8 @@ public final class Hpack {
 
 		public List<HeaderField> readHeaders(ByteBuffer buffer) throws IOException {
 			decodedHeaders.clear();
-			// RFC 7541 §4.2: a dynamic table size update may only appear at the very start of a header
-			// block (before any header field). Once a field is decoded, a size update is a decoding error.
 			boolean sawHeaderField = false;
+			int totalDecodedBytes = 0;
 			while (buffer.hasRemaining()) {
 				if (decodedHeaders.size() >= 100) {
 					throw new IOException("Too many headers (max 100)");
@@ -185,25 +197,36 @@ public final class Hpack {
 				if (b == 0x80) {
 					throw new IOException("Invalid index 0 in HPACK");
 				} else if ((b & 0x80) == 0x80) {
-					// Indexed Header Field
 					int index = readInt(buffer, b, 0x7F);
-					addIndexedHeader(index);
+					HeaderField field = getField(index);
+					totalDecodedBytes += field.size - 32;
+					if (totalDecodedBytes > 65536) {
+						throw new IOException("Decoded header block exceeds 64 KiB limit");
+					}
+					decodedHeaders.add(field);
 					sawHeaderField = true;
 				} else if (b == 0x40) {
-					// Literal Header Field with Incremental Indexing - New Name
 					String name = readString(buffer);
 					String value = readString(buffer);
-					insertDynamic(new HeaderField(name, value));
+					HeaderField field = new HeaderField(name, value);
+					totalDecodedBytes += field.size - 32;
+					if (totalDecodedBytes > 65536) {
+						throw new IOException("Decoded header block exceeds 64 KiB limit");
+					}
+					insertDynamic(field);
 					sawHeaderField = true;
 				} else if ((b & 0x40) == 0x40) {
-					// Literal Header Field with Incremental Indexing - Indexed Name
 					int index = readInt(buffer, b, 0x3F);
 					String name = getField(index).name;
 					String value = readString(buffer);
-					insertDynamic(new HeaderField(name, value));
+					HeaderField field = new HeaderField(name, value);
+					totalDecodedBytes += field.size - 32;
+					if (totalDecodedBytes > 65536) {
+						throw new IOException("Decoded header block exceeds 64 KiB limit");
+					}
+					insertDynamic(field);
 					sawHeaderField = true;
 				} else if ((b & 0x20) == 0x20) {
-					// Dynamic Table Size Update
 					if (sawHeaderField) {
 						throw new IOException("dynamic table size update must precede header fields");
 					}
@@ -213,17 +236,25 @@ public final class Hpack {
 					}
 					shrinkDynamicTable();
 				} else if (b == 0x10 || b == 0) {
-					// Literal Header Field without Indexing - New Name
 					String name = readString(buffer);
 					String value = readString(buffer);
-					decodedHeaders.add(new HeaderField(name, value));
+					HeaderField field = new HeaderField(name, value);
+					totalDecodedBytes += field.size - 32;
+					if (totalDecodedBytes > 65536) {
+						throw new IOException("Decoded header block exceeds 64 KiB limit");
+					}
+					decodedHeaders.add(field);
 					sawHeaderField = true;
 				} else {
-					// Literal Header Field without Indexing - Indexed Name
 					int index = readInt(buffer, b, 0x0F);
 					String name = getField(index).name;
 					String value = readString(buffer);
-					decodedHeaders.add(new HeaderField(name, value));
+					HeaderField field = new HeaderField(name, value);
+					totalDecodedBytes += field.size - 32;
+					if (totalDecodedBytes > 65536) {
+						throw new IOException("Decoded header block exceeds 64 KiB limit");
+					}
+					decodedHeaders.add(field);
 					sawHeaderField = true;
 				}
 			}
@@ -343,14 +374,42 @@ public final class Hpack {
 
 	public static final class Writer {
 		private final List<HeaderField> dynamicTable = new ArrayList<>();
-		private final int dynamicTableLimit;
+		private int dynamicTableLimit;
 		private int currentTableSize = 0;
+		private int pendingTableSizeUpdate = -1;
+		private int minTableSizeUpdate = -1;
 
 		public Writer(int maxTableSize) {
 			this.dynamicTableLimit = maxTableSize;
 		}
 
+		public void setMaxTableSize(int newMaxSize) {
+			int clamped = Math.max(0, newMaxSize);
+			if (clamped == dynamicTableLimit) {
+				return;
+			}
+			dynamicTableLimit = clamped;
+			while (currentTableSize > dynamicTableLimit && !dynamicTable.isEmpty()) {
+				HeaderField evicted = dynamicTable.remove(dynamicTable.size() - 1);
+				currentTableSize -= evicted.size;
+			}
+			if (pendingTableSizeUpdate == -1) {
+				minTableSizeUpdate = clamped;
+			} else if (clamped < minTableSizeUpdate) {
+				minTableSizeUpdate = clamped;
+			}
+			pendingTableSizeUpdate = clamped;
+		}
+
 		public void writeHeaders(ByteArrayOutputStream out, List<HeaderField> headers) throws IOException {
+			if (pendingTableSizeUpdate != -1) {
+				if (minTableSizeUpdate != -1 && minTableSizeUpdate < pendingTableSizeUpdate) {
+					writeInt(out, minTableSizeUpdate, 0x1F, 0x20);
+				}
+				writeInt(out, pendingTableSizeUpdate, 0x1F, 0x20);
+				pendingTableSizeUpdate = -1;
+				minTableSizeUpdate = -1;
+			}
 			for (HeaderField header : headers) {
 				String name = header.name;
 				String value = header.value;
@@ -367,7 +426,6 @@ public final class Hpack {
 					}
 				}
 
-				// Search dynamic table
 				if (exactIndex == -1) {
 					for (int i = 0; i < dynamicTable.size(); i++) {
 						HeaderField dynamicEntry = dynamicTable.get(i);
@@ -384,16 +442,22 @@ public final class Hpack {
 				}
 
 				if (exactIndex != -1) {
-					// Indexed Header Field
 					writeInt(out, exactIndex, 0x7F, 0x80);
+				} else if (dynamicTableLimit == 0) {
+					if (nameIndex == -1) {
+						out.write(0x00);
+						writeString(out, name);
+						writeString(out, value);
+					} else {
+						writeInt(out, nameIndex, 0x0F, 0x00);
+						writeString(out, value);
+					}
 				} else if (nameIndex == -1) {
-					// Literal Header Field with Incremental Indexing - New Name
 					out.write(0x40);
 					writeString(out, name);
 					writeString(out, value);
 					insertDynamic(header);
 				} else {
-					// Literal Header Field with Incremental Indexing - Indexed Name
 					writeInt(out, nameIndex, 0x3F, 0x40);
 					writeString(out, value);
 					insertDynamic(header);

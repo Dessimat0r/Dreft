@@ -22,6 +22,7 @@ public class SSLSessionHandler {
 	private final SocketChannel socketChannel;
 	private final SSLEngine engine;
 	private final IOLoop ioLoop;
+	private final Runnable onClose;
 
 	private ByteBuffer appReadBuf;
 	private ByteBuffer netWriteBuf;
@@ -42,8 +43,13 @@ public class SSLSessionHandler {
 	 *  net/app wrap/unwrap buffers from the session, and begins the handshake (driven by
 	 *  {@link #handshake()} as bytes arrive). */
 	public SSLSessionHandler(SocketChannel socketChannel, SSLContext sslContext, IOLoop ioLoop) throws SSLException {
+		this(socketChannel, sslContext, ioLoop, null);
+	}
+
+	public SSLSessionHandler(SocketChannel socketChannel, SSLContext sslContext, IOLoop ioLoop, Runnable onClose) throws SSLException {
 		this.socketChannel = socketChannel;
 		this.ioLoop = ioLoop;
+		this.onClose = onClose;
 		this.engine = sslContext.createSSLEngine();
 		this.engine.setUseClientMode(false);
 
@@ -171,7 +177,7 @@ public class SSLSessionHandler {
 							handshake();
 						} catch (IOException e) {
 							logger.error("Handshake write resume failed", e);
-							closeQuietly();
+							handleAsyncError();
 						}
 					})) {
 						ioLoop.updateHandler(socketChannel, SelectionKey.OP_READ | SelectionKey.OP_WRITE);
@@ -196,7 +202,7 @@ public class SSLSessionHandler {
 							// would eventually reap it). Tear it down promptly, on the loop thread.
 							ioLoop.addCallback(() -> {
 								logger.error("TLS delegated handshake task threw — closing connection", taskError);
-								closeQuietly();
+								handleAsyncError();
 							});
 							return;
 						}
@@ -205,7 +211,7 @@ public class SSLSessionHandler {
 								handshake();
 							} catch (IOException e) {
 								logger.error("Error during async handshake task execution", e);
-								closeQuietly();
+								handleAsyncError();
 							}
 						});
 					});
@@ -318,7 +324,7 @@ public class SSLSessionHandler {
 						} catch (Throwable taskError) {
 							ioLoop.addCallback(() -> {
 								logger.error("TLS delegated post-handshake task threw — closing connection", taskError);
-								closeQuietly();
+								handleAsyncError();
 							});
 							return;
 						}
@@ -327,7 +333,7 @@ public class SSLSessionHandler {
 								driveHandshake(engine.getHandshakeStatus());
 							} catch (IOException e) {
 								logger.error("Error during async post-handshake task", e);
-								closeQuietly();
+								handleAsyncError();
 							}
 						});
 					});
@@ -353,7 +359,7 @@ public class SSLSessionHandler {
 							driveHandshake(engine.getHandshakeStatus());
 						} catch (IOException e) {
 							logger.error("Post-handshake write resume failed", e);
-							closeQuietly();
+							handleAsyncError();
 						}
 					})) {
 						ioLoop.updateHandler(socketChannel, SelectionKey.OP_READ | SelectionKey.OP_WRITE);
@@ -494,6 +500,14 @@ public class SSLSessionHandler {
 	/** Best-effort graceful TLS shutdown: sends a {@code close_notify} alert (so the peer sees a clean
 	 *  close rather than a TCP reset) then closes the socket, swallowing any errors. Synchronized to
 	 *  avoid racing the SSLEngine (which is not thread-safe) with concurrent wrap/unwrap/handshake calls. */
+	private void handleAsyncError() {
+		if (onClose != null) {
+			onClose.run();
+		} else {
+			closeQuietly();
+		}
+	}
+
 	public synchronized void closeQuietly() {
 		try {
 			engine.closeOutbound();

@@ -46,7 +46,8 @@ public class Http2Connection {
 
 	private boolean prefaceReceived = false;
 	private boolean initialSettingsSent = false;
-	private int maxFrameSize = 16384;
+	private static final int LOCAL_MAX_FRAME_SIZE = 16384;
+	private int peerMaxFrameSize = 16384;
 	private int connectionOutboundWindowSize = 65535;
 	private int initialStreamOutboundWindowSize = 65535;
 	private int connectionInboundWindowSize = 65535;
@@ -67,16 +68,40 @@ public class Http2Connection {
 	private static class PendingData {
 		final int streamId;
 		final byte[] data;
+		final java.io.RandomAccessFile raf;
 		final boolean endStream;
 		int offset;
+		long fileRemaining;
+
 		PendingData(int streamId, byte[] data, boolean endStream) {
 			this.streamId = streamId;
 			this.data = data;
+			this.raf = null;
 			this.endStream = endStream;
 			this.offset = 0;
+			this.fileRemaining = 0;
+		}
+
+		PendingData(int streamId, java.io.RandomAccessFile raf, long length) {
+			this.streamId = streamId;
+			this.data = null;
+			this.raf = raf;
+			this.endStream = false;
+			this.offset = 0;
+			this.fileRemaining = length;
+		}
+
+		void close() {
+			if (raf != null) {
+				try {
+					raf.close();
+				} catch (IOException ignored) {
+				}
+			}
 		}
 	}
 	private final List<PendingData> pendingDataQueue = new ArrayList<>();
+	private final byte[] fileReadScratch = new byte[16384];
 
 	public Http2Connection(HttpProtocol protocol, SelectionKey key, SocketChannel channel, byte[] initialBytes) {
 		this.protocol = protocol;
@@ -128,7 +153,7 @@ public class Http2Connection {
 			}
 
 			while (!closed) {
-				Http2Frame frame = Http2Frame.read(inboundBuffer.getByteBuffer(), maxFrameSize);
+				Http2Frame frame = Http2Frame.read(inboundBuffer.getByteBuffer(), LOCAL_MAX_FRAME_SIZE);
 				if (frame == null) {
 					break;
 				}
@@ -318,30 +343,42 @@ public class Http2Connection {
 	 */
 	private boolean applySettingsPayload(ByteBuffer payload) {
 		ByteBuffer buf = payload.duplicate();
+		boolean windowIncreased = false;
 		while (buf.remaining() >= 6) {
 			int id = buf.getShort() & 0xFFFF;
 			int value = buf.getInt();
-			if (id == 2) {
+			if (id == 1) {
+				int target = (int) Math.min(Integer.toUnsignedLong(value), 4096L);
+				hpackWriter.setMaxTableSize(target);
+			} else if (id == 2) {
 				if (value != 0 && value != 1) {
 					return connectionError(PROTOCOL_ERROR, "invalid SETTINGS_ENABLE_PUSH: " + value);
 				}
 			} else if (id == 4) {
-				// INITIAL_WINDOW_SIZE max is 2^31-1; a value above that (read as a negative int) is a
-				// flow-control error (RFC 7540 §6.5.2).
 				if (value < 0) {
 					return connectionError(FLOW_CONTROL_ERROR, "invalid SETTINGS_INITIAL_WINDOW_SIZE: " + value);
 				}
 				int diff = value - initialStreamOutboundWindowSize;
 				for (Http2Stream stream : streams.values()) {
-					stream.outboundWindowSize += diff;
+					long updated = (long) stream.outboundWindowSize + diff;
+					if (updated > Integer.MAX_VALUE) {
+						return connectionError(FLOW_CONTROL_ERROR, "stream outbound window overflow");
+					}
+					stream.outboundWindowSize = (int) updated;
 				}
 				initialStreamOutboundWindowSize = value;
+				if (diff > 0) {
+					windowIncreased = true;
+				}
 			} else if (id == 5) {
 				if (value < 16384 || value > 16777215) {
 					return connectionError(PROTOCOL_ERROR, "invalid SETTINGS_MAX_FRAME_SIZE: " + value);
 				}
-				maxFrameSize = value;
+				peerMaxFrameSize = value;
 			}
+		}
+		if (windowIncreased && !pendingDataQueue.isEmpty()) {
+			flushPendingData();
 		}
 		return true;
 	}
@@ -676,7 +713,7 @@ public class Http2Connection {
 				// with the exact value "trailers".
 				if (isConnectionSpecificHeader(name)) { invalid = "connection-specific header: " + name; break; }
 				if (name.equals("te") && !field.value.equals("trailers")) { invalid = "TE must be 'trailers'"; break; }
-				headers.put(name, field.value);
+				headers.merge(name, field.value, (prev, cur) -> name.equals("cookie") ? prev + "; " + cur : prev + ", " + cur);
 			}
 		}
 
@@ -711,8 +748,21 @@ public class Http2Connection {
 		if (logger.isDebugEnabled()) {
 			logger.debug("Dispatching stream={} method={} path={} headers={}", stream.streamId, method, path, headers);
 		}
-		Http2Request request = new Http2Request(method, path, headers, stream.requestBody.toByteArray());
+		Http2Request request;
 		Http2Response response = new Http2Response(protocol, this, stream, "HEAD".equals(method));
+		try {
+			request = new Http2Request(method, path, headers, stream.requestBody.toByteArray());
+		} catch (org.deftserver.web.http.HttpException he) {
+			response.setStatusCode(he.getStatusCode());
+			response.write(he.getLongHTMLMessage() != null ? he.getLongHTMLMessage() : "");
+			response.finish();
+			return;
+		} catch (IOException | IllegalArgumentException e) {
+			response.setStatusCode(400);
+			response.write("Bad Request");
+			response.finish();
+			return;
+		}
 		stream.request = request;
 		stream.response = response;
 
@@ -743,7 +793,7 @@ public class Http2Connection {
 			int offset = 0;
 			boolean first = true;
 			while (offset < payload.length || first) {
-				int toSend = Math.min(payload.length - offset, maxFrameSize);
+				int toSend = Math.min(payload.length - offset, peerMaxFrameSize);
 				int chunkStart = offset;
 				offset += toSend;
 				boolean last = offset == payload.length;
@@ -773,52 +823,119 @@ public class Http2Connection {
 	}
 
 	public void sendData(int streamId, byte[] data, boolean endStream) {
+		if (closed) {
+			return;
+		}
 		PendingData pending = new PendingData(streamId, data, endStream);
 		pendingDataQueue.add(pending);
 		flushPendingData();
 	}
 
+	public void sendFile(int streamId, java.io.File file, long start, long length) {
+		if (closed) {
+			return;
+		}
+		if (length <= 0) {
+			return;
+		}
+		java.io.RandomAccessFile raf = null;
+		try {
+			raf = new java.io.RandomAccessFile(file, "r");
+			raf.seek(start);
+		} catch (IOException e) {
+			if (raf != null) {
+				try { raf.close(); } catch (IOException ignored) { }
+			}
+			streamError(streamId, INTERNAL_ERROR);
+			return;
+		}
+		pendingDataQueue.add(new PendingData(streamId, raf, length));
+		flushPendingData();
+	}
+
 	private void flushPendingData() {
+		java.util.Set<Integer> blockedStreams = null;
 		Iterator<PendingData> iterator = pendingDataQueue.iterator();
 		while (iterator.hasNext()) {
 			PendingData pending = iterator.next();
 			Http2Stream stream = streams.get(pending.streamId);
 			if (stream == null || stream.isClosed()) {
+				pending.close();
 				iterator.remove();
 				continue;
 			}
-			// Drain this stream as far as the flow-control windows allow, emitting as many
-			// max-frame-size DATA frames as fit. Sending only a single frame per call (the old bug)
-			// stalled any response larger than SETTINGS_MAX_FRAME_SIZE: the rest sat in the queue with
-			// nothing to re-trigger a flush, since the client's window was not yet full.
+			if (blockedStreams != null && blockedStreams.contains(pending.streamId)) {
+				continue;
+			}
 			boolean done = false;
-			while (true) {
-				int remaining = pending.data.length - pending.offset;
-				int limit = Math.min(Math.min(stream.outboundWindowSize, connectionOutboundWindowSize), maxFrameSize);
-				if (remaining > 0 && limit <= 0) {
-					break; // flow-controlled: wait for a WINDOW_UPDATE to resume
+			if (pending.raf != null) {
+				while (true) {
+					int limit = Math.min(Math.min(stream.outboundWindowSize, connectionOutboundWindowSize), peerMaxFrameSize);
+					if (pending.fileRemaining > 0 && limit <= 0) {
+						break;
+					}
+					int toRead = (int) Math.min(Math.min(pending.fileRemaining, limit), fileReadScratch.length);
+					int read;
+					try {
+						read = pending.raf.read(fileReadScratch, 0, toRead);
+					} catch (IOException e) {
+						pending.close();
+						iterator.remove();
+						streamError(pending.streamId, INTERNAL_ERROR);
+						done = true;
+						break;
+					}
+					if (read <= 0) {
+						pending.close();
+						iterator.remove();
+						streamError(pending.streamId, INTERNAL_ERROR);
+						done = true;
+						break;
+					}
+					pending.fileRemaining -= read;
+					done = (pending.fileRemaining == 0);
+					stream.outboundWindowSize -= read;
+					connectionOutboundWindowSize -= read;
+					writeFrameDirect(Http2Frame.TYPE_DATA, 0, pending.streamId, fileReadScratch, 0, read);
+					if (done) {
+						pending.close();
+						iterator.remove();
+						break;
+					}
 				}
-				int toSend = remaining > 0 ? Math.min(remaining, limit) : 0;
-				int chunkStart = pending.offset;
-				pending.offset += toSend;
-				done = (pending.offset == pending.data.length);
-				boolean last = pending.endStream && done;
-				int flags = last ? Http2Frame.FLAG_END_STREAM : 0;
+			} else {
+				while (true) {
+					int remaining = pending.data.length - pending.offset;
+					int limit = Math.min(Math.min(stream.outboundWindowSize, connectionOutboundWindowSize), peerMaxFrameSize);
+					if (remaining > 0 && limit <= 0) {
+						break;
+					}
+					int toSend = remaining > 0 ? Math.min(remaining, limit) : 0;
+					int chunkStart = pending.offset;
+					pending.offset += toSend;
+					done = (pending.offset == pending.data.length);
+					boolean last = pending.endStream && done;
+					int flags = last ? Http2Frame.FLAG_END_STREAM : 0;
 
-				stream.outboundWindowSize -= toSend;
-				connectionOutboundWindowSize -= toSend;
+					stream.outboundWindowSize -= toSend;
+					connectionOutboundWindowSize -= toSend;
 
-				writeFrameDirect(Http2Frame.TYPE_DATA, flags, pending.streamId, pending.data, chunkStart, toSend);
-				if (last) {
-					stream.setState(Http2Stream.STATE_CLOSED);
-					streams.remove(pending.streamId);
-				}
-				if (done) {
-					break; // whole body (incl. any END_STREAM) sent
+					writeFrameDirect(Http2Frame.TYPE_DATA, flags, pending.streamId, pending.data, chunkStart, toSend);
+					if (last) {
+						stream.setState(Http2Stream.STATE_CLOSED);
+						streams.remove(pending.streamId);
+					}
+					if (done) {
+						iterator.remove();
+						break;
+					}
 				}
 			}
-			if (done) {
-				iterator.remove();
+			if (!done) {
+				if (blockedStreams == null) {
+					blockedStreams = new java.util.HashSet<>();
+				}
+				blockedStreams.add(pending.streamId);
 			}
 		}
 		tryWrite();
@@ -861,6 +978,10 @@ public class Http2Connection {
 	private void closeConnection() {
 		if (!closed) {
 			closed = true;
+			for (PendingData p : pendingDataQueue) {
+				p.close();
+			}
+			pendingDataQueue.clear();
 			protocol.closeChannel(channel);
 		}
 	}

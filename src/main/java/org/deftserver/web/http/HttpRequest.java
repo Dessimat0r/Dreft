@@ -520,7 +520,7 @@ public class HttpRequest {
 			if (isBlank(requestLineRaw)) {
 				throw new ProtocolException("Request line is empty/missing!");
 			}
-			requestLine = requestLineRaw.trim();
+			requestLine = requestLineRaw;
 			validateRequestLine(requestLine);
 			logger.debug("got req. line: {}", requestLine);
 			scan = (rlEnd == -1) ? hlen : rlEnd + 2;
@@ -729,15 +729,15 @@ public class HttpRequest {
 		if (!compressed && !chunked) {
 			if (!multipart) {
 				body = new String(rawBody.array(), rawBody.arrayOffset(), rawBody.limit(), StandardCharsets.ISO_8859_1);
-				postParameters = parseParameters2(body);
+				if ("application/x-www-form-urlencoded".equals(contentType)) {
+					postParameters = parseParameters2(body);
+				}
 			} else {
-				parseMultipartParts(rawBody.duplicate()); // independent position/limit; shares the bytes
+				parseMultipartParts(rawBody.duplicate());
 			}
 			return;
 		}
 
-		// Slow path: chunked bodies live in a separate accumulator, and compressed bodies must be
-		// decompressed into a fresh contiguous array before parsing.
 		byte[] rawBytes;
 		if (chunked) {
 			rawBytes = chunkedBody.toByteArray();
@@ -750,7 +750,9 @@ public class HttpRequest {
 		}
 		if (!multipart) {
 			body = new String(rawBytes, StandardCharsets.ISO_8859_1);
-			postParameters = parseParameters2(body);
+			if ("application/x-www-form-urlencoded".equals(contentType)) {
+				postParameters = parseParameters2(body);
+			}
 		} else {
 			parseMultipartParts(ByteBuffer.wrap(rawBytes));
 		}
@@ -1090,8 +1092,20 @@ public class HttpRequest {
 	}
 
 	/** Parsed {@code application/x-www-form-urlencoded} body parameters (empty if none). */
+	private void ensurePostParameters() {
+		if (postParameters == null && !multipart && body != null && !body.isEmpty()
+				&& (contentType == null || "application/x-www-form-urlencoded".equals(contentType))) {
+			try {
+				postParameters = parseParameters2(body);
+			} catch (IllegalArgumentException e) {
+				postParameters = Collections.emptyMap();
+			}
+		}
+	}
+
 	@SuppressWarnings("unchecked")
 	public Map<String, Collection<String>> getPostParameters() {
+		ensurePostParameters();
 		return postParameters == null ? Collections.emptyMap() : Collections.unmodifiableMap((Map) postParameters);
 	}
 	
@@ -1186,6 +1200,7 @@ public class HttpRequest {
      * the array returned by getParameterValues. 
 	 */
 	public String getPostParameter(String name) {
+		ensurePostParameters();
 		if (postParameters == null) return null;
 		Collection<String> values = postParameters.get(name);		
 		return (values == null || values.isEmpty()) ? null : values.iterator().next();
@@ -1268,6 +1283,7 @@ public class HttpRequest {
 	 * If no values are found an empty collection is returned.
 	 */
 	public Collection<String> getPostParameterValues(String name) {
+		ensurePostParameters();
 		if (postParameters == null) return Collections.emptyList();
 		Collection<String> values = postParameters.get(name);
 		return values != null ? values : Collections.emptyList();
@@ -1940,6 +1956,10 @@ public class HttpRequest {
 					throw new HttpException(431, "Request Header Fields Too Large",
 						"Too many chunk trailer fields");
 				}
+				char first = trailerOrBlank.charAt(0);
+				if (first == ' ' || first == '\t') {
+					throw new ProtocolException("Obsolete trailer line folding is not allowed");
+				}
 				int colon = trailerOrBlank.indexOf(':');
 				if (colon <= 0) {
 					throw new ProtocolException("Invalid chunk trailer");
@@ -1948,10 +1968,24 @@ public class HttpRequest {
 				if (rawKey.endsWith(" ") || rawKey.endsWith("\t")) {
 					throw new ProtocolException("Whitespace before trailer colon is forbidden");
 				}
-				String key = rawKey.trim().toLowerCase(Locale.ROOT);
-				String val = trailerOrBlank.substring(colon + 1).trim();
+				String key = rawKey.toLowerCase(Locale.ROOT);
+				int valStart = colon + 1;
+				int valEnd = trailerOrBlank.length();
+				while (valStart < valEnd && (trailerOrBlank.charAt(valStart) == ' ' || trailerOrBlank.charAt(valStart) == '\t')) {
+					valStart++;
+				}
+				while (valEnd > valStart && (trailerOrBlank.charAt(valEnd - 1) == ' ' || trailerOrBlank.charAt(valEnd - 1) == '\t')) {
+					valEnd--;
+				}
+				String val = trailerOrBlank.substring(valStart, valEnd);
 				if (!isHeaderName(key)) {
 					throw new ProtocolException("Invalid trailer name");
+				}
+				for (int c = 0; c < val.length(); c++) {
+					char ch = val.charAt(c);
+					if ((ch < 0x20 && ch != '\t') || ch == 0x7f) {
+						throw new ProtocolException("Control character in trailer value");
+					}
 				}
 				if (isProhibitedTrailer(key)) {
 					throw new ProtocolException("Prohibited header in chunk trailer: " + key);
@@ -2336,6 +2370,7 @@ public class HttpRequest {
 				combined.put(entry.getKey(), new ArrayList<>(entry.getValue()));
 			}
 		}
+		ensurePostParameters();
 		if (postParameters != null) {
 			for (Map.Entry<String, List<String>> entry : postParameters.entrySet()) {
 				combined.computeIfAbsent(entry.getKey(), k -> new ArrayList<>()).addAll(entry.getValue());

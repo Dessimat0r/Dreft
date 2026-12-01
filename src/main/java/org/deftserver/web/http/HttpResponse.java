@@ -309,8 +309,6 @@ public class HttpResponse {
 			bodyPending = responseData.position() > 0;
 			if (bodyPending || sslPending || prefixPending) {
 				key.channel().register(key.selector(), SelectionKey.OP_WRITE, responseData);
-			}
-			if (sslPending) {
 				protocol.armWriteTimeout(channel);
 			}
 		} catch (IOException e) {
@@ -366,6 +364,7 @@ public class HttpResponse {
 						if (closeConnection) {
 							protocol.markCloseAfterWrite(clientChannel);
 						}
+						protocol.armWriteTimeout(clientChannel);
 					}
 				}
 			} else {
@@ -414,15 +413,21 @@ public class HttpResponse {
 							DynamicByteBuffer dbb = (DynamicByteBuffer) rawAtt;
 							if (dbb.position() == 0 && !prefixPending) {
 								finishConnection(closeConnection);
-							} else if (closeConnection) {
-								protocol.markCloseAfterWrite(clientChannel);
+							} else {
+								if (closeConnection) {
+									protocol.markCloseAfterWrite(clientChannel);
+								}
+								protocol.armWriteTimeout(clientChannel);
 							}
 						} else if (rawAtt instanceof ByteBuffer) {
 							ByteBuffer bb = (ByteBuffer) rawAtt;
 							if (!bb.hasRemaining() && !prefixPending) {
 								finishConnection(closeConnection);
-							} else if (closeConnection) {
-								protocol.markCloseAfterWrite(clientChannel);
+							} else {
+								if (closeConnection) {
+									protocol.markCloseAfterWrite(clientChannel);
+								}
+								protocol.armWriteTimeout(clientChannel);
 							}
 						}
 					} else if (prefixPending) {
@@ -901,10 +906,12 @@ public class HttpResponse {
 				pending.flip();
 				org.deftserver.io.IOLoop.setAttachment(key, pending.getByteBuffer());
 				key.interestOps(SelectionKey.OP_WRITE);
+				protocol.armWriteTimeout(channel);
 				hasDeferredFileBuffer = true;
 			} else if (fileBuf.hasRemaining()) {
 				org.deftserver.io.IOLoop.setAttachment(key, fileBuf);
 				key.interestOps(SelectionKey.OP_WRITE);
+				protocol.armWriteTimeout(channel);
 				hasDeferredFileBuffer = true;
 			}
 		} else {
@@ -918,6 +925,7 @@ public class HttpResponse {
 			if (fileBuf.hasRemaining()) {
 				org.deftserver.io.IOLoop.setAttachment(key, fileBuf);
 				key.interestOps(SelectionKey.OP_WRITE);
+				protocol.armWriteTimeout(channel);
 				hasDeferredFileBuffer = true;
 			}
 		}
