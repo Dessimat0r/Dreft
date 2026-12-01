@@ -62,6 +62,7 @@ public class Http2Connection {
 	private int recentRstCount = 0;
 	private long lastControlFrameWindowStart = 0;
 	private int controlFramesInWindow = 0;
+	private boolean closed = false;
 
 	private static class PendingData {
 		final int streamId;
@@ -91,11 +92,14 @@ public class Http2Connection {
 	}
 
 	public void onReadable() {
+		if (closed) {
+			return;
+		}
 		try {
 			ByteBuffer readBuf = protocol.readPlaintext(channel);
 			if (readBuf == null) {
 				logger.debug("readPlaintext returned null, closing channel");
-				protocol.closeChannel(channel);
+				closeConnection();
 				return;
 			}
 			inboundBuffer.put(readBuf);
@@ -107,16 +111,12 @@ public class Http2Connection {
 					inboundBuffer.getByteBuffer().get(check);
 					for (int i = 0; i < check.length; i++) {
 						if (check[i] != HTTP2_PREFACE[i]) {
-							// RFC 7540 §3.5: an invalid preface is a connection error — answer with GOAWAY
-							// (best-effort) rather than a bare close so the peer learns why.
 							connectionError(PROTOCOL_ERROR, "invalid connection preface");
 							return;
 						}
 					}
 					prefaceReceived = true;
 					logger.debug("Preface matched, sending initial settings");
-					// In the h2c-upgrade path the server preface (SETTINGS) was already sent right after
-					// the 101, so don't send it twice — only send it here for the prior-knowledge path.
 					if (!initialSettingsSent) {
 						sendInitialSettings();
 					}
@@ -127,21 +127,23 @@ public class Http2Connection {
 				}
 			}
 
-			while (true) {
+			while (!closed) {
 				Http2Frame frame = Http2Frame.read(inboundBuffer.getByteBuffer(), maxFrameSize);
 				if (frame == null) {
 					break;
 				}
 				processFrame(frame);
 			}
+			if (closed) {
+				return;
+			}
 
 			inboundBuffer.compact();
 		} catch (Http2Frame.FrameSizeException oversized) {
-			// A frame larger than SETTINGS_MAX_FRAME_SIZE is a connection FRAME_SIZE_ERROR (§4.2).
 			connectionError(FRAME_SIZE_ERROR, oversized.getMessage());
 		} catch (IOException e) {
 			logger.error("IOException in onReadable", e);
-			protocol.closeChannel(channel);
+			closeConnection();
 		}
 	}
 
@@ -254,7 +256,7 @@ public class Http2Connection {
 					return;
 				}
 				logger.debug("Received GOAWAY, closing channel");
-				protocol.closeChannel(channel);
+				closeConnection();
 				break;
 			case Http2Frame.TYPE_PRIORITY:
 				handlePriority(frame);
@@ -532,16 +534,23 @@ public class Http2Connection {
 		connectionInboundWindowSize -= frame.length;
 		stream.inboundWindowSize -= frame.length;
 
+		boolean endStream = (frame.flags & Http2Frame.FLAG_END_STREAM) != 0;
+		boolean sentWindowUpdate = false;
 		if (connectionInboundWindowSize < 32768) {
 			writeFrame(Http2Frame.TYPE_WINDOW_UPDATE, 0, 0, intToBytes(65536 - connectionInboundWindowSize));
 			connectionInboundWindowSize = 65536;
+			sentWindowUpdate = true;
 		}
-		if (stream.inboundWindowSize < 32768) {
+		if (!endStream && stream.inboundWindowSize < 32768) {
 			writeFrame(Http2Frame.TYPE_WINDOW_UPDATE, 0, stream.streamId, intToBytes(65536 - stream.inboundWindowSize));
 			stream.inboundWindowSize = 65536;
+			sentWindowUpdate = true;
+		}
+		if (sentWindowUpdate) {
+			tryWrite();
 		}
 
-		if ((frame.flags & Http2Frame.FLAG_END_STREAM) != 0) {
+		if (endStream) {
 			stream.setState(Http2Stream.STATE_HALF_CLOSED_REMOTE);
 			dispatchRequest(stream);
 		}
@@ -759,7 +768,7 @@ public class Http2Connection {
 			}
 		} catch (IOException e) {
 			logger.error("Error sending headers", e);
-			protocol.closeChannel(channel);
+			closeConnection();
 		}
 	}
 
@@ -849,15 +858,27 @@ public class Http2Connection {
 		}
 	}
 
+	private void closeConnection() {
+		if (!closed) {
+			closed = true;
+			protocol.closeChannel(channel);
+		}
+	}
+
 	private void tryWrite() {
+		if (closed) {
+			return;
+		}
 		writeBuffer.flip();
 		if (writeBuffer.hasRemaining()) {
 			try {
-				protocol.write(channel, writeBuffer.getByteBuffer());
+				while (writeBuffer.hasRemaining()) {
+					int n = protocol.write(channel, writeBuffer.getByteBuffer());
+					if (n <= 0) {
+						break;
+					}
+				}
 			} catch (IOException e) {
-				// A client closing its connection while we're mid-write (ClosedChannelException, broken
-				// pipe, connection reset) is a normal event, not a server error — log it at debug so it
-				// doesn't flood ERROR logs under load. The channel is torn down either way.
 				if (isExpectedDisconnect(e)) {
 					if (logger.isDebugEnabled()) {
 						logger.debug("Write failed (client disconnected): {}", e.toString());
@@ -865,9 +886,12 @@ public class Http2Connection {
 				} else {
 					logger.error("IOException during write", e);
 				}
-				protocol.closeChannel(channel);
+				closeConnection();
 				return;
 			}
+		}
+		if (closed || !key.isValid()) {
+			return;
 		}
 		if (writeBuffer.hasRemaining()) {
 			writeBuffer.compact();
@@ -896,6 +920,9 @@ public class Http2Connection {
 	 * {@code if (...) { connectionError(...); return; }} uniformly.
 	 */
 	private boolean connectionError(int errorCode, String reason) {
+		if (closed) {
+			return false;
+		}
 		if (logger.isDebugEnabled()) {
 			logger.debug("HTTP/2 connection error {} ({}): {}", errorCode, reason, channel);
 		}
@@ -915,7 +942,7 @@ public class Http2Connection {
 		} catch (RuntimeException flushFailed) {
 			logger.debug("Failed to flush GOAWAY before close", flushFailed);
 		}
-		protocol.closeChannel(channel);
+		closeConnection();
 		return false;
 	}
 

@@ -700,7 +700,9 @@ public class HttpProtocol implements IOHandler {
 			if (clientChannel.supportedOptions().contains(StandardSocketOptions.TCP_NODELAY)) {
 				clientChannel.setOption(StandardSocketOptions.TCP_NODELAY, Boolean.TRUE);
 			}
-			ioLoop.addHandler(clientChannel, this, SelectionKey.OP_READ, ByteBuffer.allocate(READ_BUFFER_SIZE));
+			ByteBuffer initialReadBuf = ByteBuffer.allocate(READ_BUFFER_SIZE);
+			putReadBuffer(clientChannel, initialReadBuf);
+			ioLoop.addHandler(clientChannel, this, SelectionKey.OP_READ, initialReadBuf);
 			activeChannels.add(clientChannel);
 			if (maxConnectionsPerIp > 0 && !isUnixSocket(clientChannel)) {
 				java.net.InetAddress ip = clientChannel.socket().getInetAddress();
@@ -1169,9 +1171,6 @@ public class HttpProtocol implements IOHandler {
 
 		SSLSessionHandler sslHandler = getSslSessionHandler(channel);
 		if (sslHandler != null && sslHandler.hasPendingWrite()) {
-			// OP_WRITE fired ⇒ the socket made room ⇒ the peer drained some bytes ⇒ progress: reset
-			// the idle response-write timeout so a steadily-reading client isn't reaped (only a
-			// no-progress / stalled reader is).
 			prolongWriteTimeout(channel);
 			try {
 				sslHandler.onWritable();
@@ -1180,13 +1179,17 @@ public class HttpProtocol implements IOHandler {
 				closeChannel(channel);
 				return;
 			}
-			if (!sslHandler.hasPendingWrite()) {
-				cancelWriteTimeout(channel); // deferred write drained
-				if (attachment == null) {
-					key.interestOps(key.interestOps() & ~SelectionKey.OP_WRITE);
-				}
+			if (!key.isValid()) {
+				return;
 			}
-			// Fall through to service any concurrently pending response-body write (attachment).
+			if (sslHandler.hasPendingWrite()) {
+				return;
+			}
+			cancelWriteTimeout(channel);
+			if (!sslHandler.isHandshakeComplete() || attachment == null || attachment == getReadBuffer(channel)) {
+				key.interestOps(key.interestOps() & ~SelectionKey.OP_WRITE);
+				return;
+			}
 		}
 
 		try {
@@ -1199,7 +1202,7 @@ public class HttpProtocol implements IOHandler {
 				if (logger.isDebugEnabled()) logger.debug("dbb write #1");
 				writeDynamicByteBuffer(key, channel);
 				if (logger.isDebugEnabled()) logger.debug("dbb write #2");
-			} else if (rawAtt instanceof ByteBuffer) {
+			} else if (rawAtt instanceof ByteBuffer && rawAtt != getReadBuffer(channel)) {
 				if (logger.isDebugEnabled()) logger.debug("bb write #1");
 				writeByteBuffer(key, channel);
 				if (logger.isDebugEnabled()) logger.debug("bb write #2");
@@ -1303,24 +1306,24 @@ public class HttpProtocol implements IOHandler {
 	 */
 	public void writeFrame(SocketChannel channel, ByteBuffer frame) throws IOException {
 		SSLSessionHandler sslHandler = getSslSessionHandler(channel);
-		final ByteBuffer toSend;
-		final boolean owned; // true if toSend is a private buffer we may queue directly (no re-copy)
 		if (sslHandler != null) {
-			// wrap() returns a REUSED internal buffer — copy the ciphertext out before it can be deferred,
-			// or the next wrap would overwrite the bytes still queued for this channel. The copy is ours,
-			// so it can be queued as-is (its position/limit track the unsent remainder).
-			toSend = copyRemaining(sslHandler.wrap(frame));
-			owned = true;
-		} else {
-			// Plaintext path uses the caller's buffer directly; copy only if/when we have to queue it, so
-			// the caller may reuse its buffer.
-			toSend = frame;
-			owned = false;
+			while (frame.hasRemaining()) {
+				int before = frame.position();
+				ByteBuffer wrapped = sslHandler.wrap(frame);
+				if (wrapped.hasRemaining()) {
+					enqueueOrWriteFrame(channel, copyRemaining(wrapped), true);
+				} else if (frame.position() == before) {
+					break;
+				}
+			}
+			return;
 		}
+		enqueueOrWriteFrame(channel, frame, false);
+	}
+
+	private void enqueueOrWriteFrame(SocketChannel channel, ByteBuffer toSend, boolean owned) throws IOException {
 		java.util.ArrayDeque<ByteBuffer> q = pendingFrameWrites.get(channel);
 		if (q != null && !q.isEmpty()) {
-			// A previous frame is still draining — queue behind it (the wire is a byte stream, so order
-			// must be preserved).
 			q.addLast(owned ? toSend : copyRemaining(toSend));
 			armWriteTimeout(channel);
 			return;
@@ -1886,7 +1889,7 @@ public class HttpProtocol implements IOHandler {
 					"The request header section exceeds the maximum permitted size");
 			}
 		}
-		if (isHttp2PrefacePrefix(buffer)) {
+		if (!hasPartial(clientChannel) && getKeepAliveRequestCount(clientChannel) == 0 && isHttp2PrefacePrefix(buffer)) {
 			if (buffer.position() >= HTTP2_PREFACE.length) {
 				buffer.flip();
 				byte[] initialBytes = new byte[buffer.remaining()];

@@ -33,6 +33,15 @@ public class Http2Response extends HttpResponse {
 		getProtocol().getIOLoop().addCallback(action);
 	}
 
+	@Override
+	protected void finalizeFramingOffLoop() {
+	}
+
+	@Override
+	public void addVary(String fieldName) {
+		runOnLoop(() -> super.addVary(fieldName));
+	}
+
 	/**
 	 * Compresses a fully-buffered response body when the client asked for it and the body is worth
 	 * compressing — mirroring the HTTP/1.1 path's decision (RFC 9110 content-coding): only when the

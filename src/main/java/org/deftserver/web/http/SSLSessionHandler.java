@@ -23,8 +23,8 @@ public class SSLSessionHandler {
 	private final SSLEngine engine;
 	private final IOLoop ioLoop;
 
-	private final ByteBuffer appReadBuf;
-	private final ByteBuffer netWriteBuf;
+	private ByteBuffer appReadBuf;
+	private ByteBuffer netWriteBuf;
 	private final ByteBuffer appWriteBuf;
 
 	// netReadBuf is mutable: BUFFER_UNDERFLOW leaves residual bytes in it, so it must
@@ -94,14 +94,11 @@ public class SSLSessionHandler {
 	 *  completes or needs more inbound bytes; re-entered as data arrives and after async tasks finish.
 	 *  Guarded against a no-progress spin. */
 	public synchronized void handshake() throws IOException {
-		if (handshakeComplete) return;
+		if (handshakeComplete || hasPendingWrite()) return;
 
 		SSLEngineResult.HandshakeStatus hs = engine.getHandshakeStatus();
 		logger.debug("TLS Handshake status: {}", hs);
 
-		// Defence against a pathological engine state that keeps requesting NEED_WRAP without making
-		// progress: that would spin this loop (on the I/O-loop thread) at 100% CPU forever. A real
-		// handshake takes only a handful of transitions, so a generous cap can't hurt legitimate use.
 		int guard = 0;
 		while (!handshakeComplete) {
 			if (++guard > 10_000) {
@@ -117,25 +114,57 @@ public class SSLSessionHandler {
 					SSLEngineResult res = engine.unwrap(netReadBuf, appReadBuf);
 					netReadBuf.compact();
 					if (appReadBuf.position() > 0) {
-						appReadBuf.clear(); // discard plaintext produced during handshake (e.g. TLS 1.3 EncryptedExtensions)
+						appReadBuf.clear();
+					}
+					logger.debug("Handshake NEED_UNWRAP result: {}, next status: {}", res.getStatus(), res.getHandshakeStatus());
+
+					if (res.getStatus() == SSLEngineResult.Status.CLOSED) {
+						throw new SSLConnectionClosedException();
+					}
+					if (res.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
+						int newCap = Math.max(appReadBuf.capacity() * 2, engine.getSession().getApplicationBufferSize());
+						appReadBuf = ByteBuffer.allocate(newCap);
+						continue;
+					}
+					if (res.getStatus() == SSLEngineResult.Status.BUFFER_UNDERFLOW) {
+						int pktSize = engine.getSession().getPacketBufferSize();
+						if (netReadBuf.capacity() < pktSize) {
+							ByteBuffer grown = ByteBuffer.allocate(pktSize);
+							netReadBuf.flip();
+							grown.put(netReadBuf);
+							netReadBuf = grown;
+						}
+						return;
 					}
 					hs = res.getHandshakeStatus();
-					logger.debug("Handshake NEED_UNWRAP result: {}, next status: {}", res.getStatus(), hs);
-
-					if (res.getStatus() == SSLEngineResult.Status.BUFFER_UNDERFLOW) {
-						return; // Wait for more data from socket
-					}
 					break;
 
 				case NEED_WRAP:
+					if (hasPendingWrite()) {
+						return;
+					}
 					netWriteBuf.clear();
-					appWriteBuf.flip(); // empty
+					appWriteBuf.flip();
 					res = engine.wrap(appWriteBuf, netWriteBuf);
 					appWriteBuf.compact();
-					hs = res.getHandshakeStatus();
-					logger.debug("Handshake NEED_WRAP result: {}, next status: {}", res.getStatus(), hs);
+					logger.debug("Handshake NEED_WRAP result: {}, next status: {}", res.getStatus(), res.getHandshakeStatus());
 
+					if (res.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
+						int newCap = Math.max(netWriteBuf.capacity() * 2, engine.getSession().getPacketBufferSize());
+						netWriteBuf = ByteBuffer.allocate(newCap);
+						continue;
+					}
 					netWriteBuf.flip();
+					if (res.getStatus() == SSLEngineResult.Status.CLOSED) {
+						if (netWriteBuf.hasRemaining()) {
+							try {
+								socketChannel.write(netWriteBuf);
+							} catch (IOException ignored) {
+							}
+						}
+						throw new SSLConnectionClosedException();
+					}
+					hs = res.getHandshakeStatus();
 					if (!tryWrite(netWriteBuf, () -> {
 						try {
 							netWriteBuf.compact();
@@ -269,6 +298,9 @@ public class SSLSessionHandler {
 	 * called from the I/O-loop thread (or a callback scheduled on it).</p>
 	 */
 	private void driveHandshake(SSLEngineResult.HandshakeStatus hs) throws IOException {
+		if (hasPendingWrite()) {
+			return;
+		}
 		int guard = 0;
 		while ((hs == SSLEngineResult.HandshakeStatus.NEED_TASK
 				|| hs == SSLEngineResult.HandshakeStatus.NEED_WRAP) && guard++ < 100) {
@@ -281,7 +313,15 @@ public class SSLSessionHandler {
 				while (task != null) {
 					final Runnable t = task;
 					sslExecutor.submit(() -> {
-						t.run();
+						try {
+							t.run();
+						} catch (Throwable taskError) {
+							ioLoop.addCallback(() -> {
+								logger.error("TLS delegated post-handshake task threw — closing connection", taskError);
+								closeQuietly();
+							});
+							return;
+						}
 						ioLoop.addCallback(() -> {
 							try {
 								driveHandshake(engine.getHandshakeStatus());
@@ -293,10 +333,18 @@ public class SSLSessionHandler {
 					});
 					task = engine.getDelegatedTask();
 				}
-				return; // Wait for delegated tasks to call driveHandshake via callback
-			} else { // NEED_WRAP — emit the engine's handshake record (e.g. a KeyUpdate response)
+				return;
+			} else {
+				if (hasPendingWrite()) {
+					return;
+				}
 				netWriteBuf.clear();
 				SSLEngineResult wr = engine.wrap(EMPTY, netWriteBuf);
+				if (wr.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
+					int newCap = Math.max(netWriteBuf.capacity() * 2, engine.getSession().getPacketBufferSize());
+					netWriteBuf = ByteBuffer.allocate(newCap);
+					continue;
+				}
 				netWriteBuf.flip();
 				if (netWriteBuf.hasRemaining()) {
 					if (!tryWrite(netWriteBuf, () -> {
@@ -315,7 +363,6 @@ public class SSLSessionHandler {
 				if (wr.getStatus() == SSLEngineResult.Status.CLOSED) {
 					throw new SSLConnectionClosedException();
 				}
-				// Nothing produced and still NEED_WRAP → can't make progress; bail to avoid a spin.
 				if (wr.bytesProduced() == 0 && wr.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
 					break;
 				}
@@ -424,11 +471,12 @@ public class SSLSessionHandler {
 			int srcPos = src.position();
 			SSLEngineResult res = engine.wrap(src, dst);
 			if (res.getStatus() == SSLEngineResult.Status.BUFFER_OVERFLOW) {
-				src.position(srcPos); // restore position — engine may have advanced it before overflow
+				src.position(srcPos);
+				if (dst.position() > 0) {
+					break;
+				}
 				ByteBuffer newDst = ByteBuffer.allocate(dst.capacity() * 2);
 				wrapDst = newDst;
-				dst.flip();
-				newDst.put(dst);
 				dst = newDst;
 			} else if (res.getStatus() == SSLEngineResult.Status.CLOSED) {
 				throw new SSLConnectionClosedException();

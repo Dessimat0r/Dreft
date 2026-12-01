@@ -136,8 +136,9 @@ public class IOLoop implements IOLoopMXBean {
 		// ownership (loopThread != self) — the latter prevents two threads racing one Selector.
 		while (running && loopThread == self) {
 		try {
+			int selected = selector.select(selectorTimeout);
 			consecutiveSelectFailures = 0;
-			if (selector.select(selectorTimeout) == 0) {
+			if (selected == 0) {
 					lastNow = System.currentTimeMillis();
 					long ms = tm.execute(lastNow);
 					if (cm.execute()) {
@@ -242,6 +243,11 @@ public class IOLoop implements IOLoopMXBean {
 				} else {
 					selectorTimeout = 250;
 				}
+		} catch (java.nio.channels.ClosedSelectorException e) {
+			if (running) {
+				logger.error("Selector closed unexpectedly in IOLoop", e);
+				running = false;
+			}
 		} catch (IOException e) {
 			logger.error("IOException received in IOLoop", e);
 			consecutiveSelectFailures++;

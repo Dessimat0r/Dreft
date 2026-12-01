@@ -37,6 +37,7 @@ public class HttpResponse {
 	
 	protected final Map<String, String> headers = new HashMap<String, String>();
 	protected boolean headersCreated = false;
+	private boolean hasDeferredFileBuffer = false;
 	// True once the CPU-heavy response finalization (gzip + ETag over the whole body, both O(body size))
 	// has run, so it happens exactly once whether done off-loop by the dispatcher's virtual thread
 	// (finalizeFramingOffLoop) or on the loop by finish(). See setEtagAndContentLength.
@@ -248,6 +249,7 @@ public class HttpResponse {
 	 */
 	public long flush() {
 		long bytesWritten = 0;
+		boolean bodyPending = false;
 		try {
 			SocketChannel channel = (SocketChannel) key.channel();
 			if (!headersCreated) {
@@ -283,17 +285,10 @@ public class HttpResponse {
 				bytesWritten += written;
 
 				if (headerBuf.hasRemaining()) {
-					// The header write stalled mid-header (send buffer full). The gathered write fills the
-					// header before the body, so the body (responseData) is untouched — stash the unwritten
-					// header remainder as a pending prefix, drained before the body on the next OP_WRITE.
-					// O(1): no body shift (the old prependSpace arraycopy'd the whole body right).
 					protocol.setPendingResponsePrefix(channel, headerBuf);
 				}
 				responseData.compact();
 			} else if (protocol.hasPendingResponsePrefix(channel)) {
-				// A header remainder is still queued ahead of the body (a prior header write stalled).
-				// Writing the body here would reorder it ahead of the header — leave it buffered and let
-				// the OP_WRITE handler drain the prefix, then the body, in order (OP_WRITE re-armed below).
 			} else {
 				responseData.flip();
 				if (responseData.hasRemaining()) {
@@ -303,9 +298,7 @@ public class HttpResponse {
 						bytesWritten += written;
 					} while (channel.isConnected() && written > 0 && responseData.hasRemaining());
 				}
-				if (responseData.hasRemaining()) {
-					responseData.compact();
-				}
+				responseData.compact();
 			}
 			if (protocol.getIOLoop().hasKeepAliveTimeout(channel)) {
 				protocol.prolongKeepAliveTimeout(channel);
@@ -313,9 +306,8 @@ public class HttpResponse {
 			SSLSessionHandler sslHandler = protocol.getSslSessionHandler(channel);
 			boolean sslPending = (sslHandler != null && sslHandler.hasPendingWrite());
 			boolean prefixPending = protocol.hasPendingResponsePrefix(channel);
-			if (responseData.hasRemaining() || sslPending || prefixPending) {
-				// A pending header prefix means the body (even if empty) can't finish yet — drive OP_WRITE
-				// so writeDynamicByteBuffer drains the prefix (then the body) on the next writable event.
+			bodyPending = responseData.position() > 0;
+			if (bodyPending || sslPending || prefixPending) {
 				key.channel().register(key.selector(), SelectionKey.OP_WRITE, responseData);
 			}
 			if (sslPending) {
@@ -326,7 +318,7 @@ public class HttpResponse {
 			protocol.closeChannel((SocketChannel) key.channel());
 			return 0;
 		} finally {
-			if (!responseData.hasRemaining()) {
+			if (!bodyPending) {
 				responseData.clear();
 			}
 		}
@@ -351,14 +343,14 @@ public class HttpResponse {
 			SocketChannel clientChannel = (SocketChannel) key.channel();
 	
 			Object rawAtt = IOLoop.getAttachment(key);
-			if (rawAtt instanceof MappedByteBuffer) {
-				MappedByteBuffer mbb = (MappedByteBuffer) rawAtt;
-				if (mbb.hasRemaining()) {
+			if (rawAtt instanceof MappedByteBuffer || (hasDeferredFileBuffer && rawAtt instanceof ByteBuffer)) {
+				ByteBuffer bb = (ByteBuffer) rawAtt;
+				if (bb.hasRemaining()) {
 					int written = 0;
 					do {
-						written = protocol.write(clientChannel, mbb);
+						written = protocol.write(clientChannel, bb);
 						bytesWritten += written;
-					} while (written > 0 && mbb.hasRemaining() && clientChannel.isOpen());
+					} while (written > 0 && bb.hasRemaining() && clientChannel.isOpen());
 				}
 				boolean closeConnection = "close".equalsIgnoreCase(getHeaderValue("Connection"));
 				SSLSessionHandler sslHandler = protocol.getSslSessionHandler(clientChannel);
@@ -366,10 +358,9 @@ public class HttpResponse {
 					if (closeConnection) {
 						protocol.markCloseAfterWrite(clientChannel);
 					}
-					// Deferred write still draining — reap the peer if it stalls reading the response.
 					protocol.armWriteTimeout(clientChannel);
 				} else {
-					if (!mbb.hasRemaining()) {
+					if (!bb.hasRemaining()) {
 						finishConnection(closeConnection);
 					} else {
 						if (closeConnection) {
@@ -421,7 +412,7 @@ public class HttpResponse {
 						rawAtt = IOLoop.getAttachment(key);
 						if (rawAtt instanceof DynamicByteBuffer) {
 							DynamicByteBuffer dbb = (DynamicByteBuffer) rawAtt;
-							if (!dbb.hasRemaining() && !prefixPending) {
+							if (dbb.position() == 0 && !prefixPending) {
 								finishConnection(closeConnection);
 							} else if (closeConnection) {
 								protocol.markCloseAfterWrite(clientChannel);
@@ -463,7 +454,7 @@ public class HttpResponse {
 	 * so it never re-frames an in-flight response. Touches only the request headers and this response's
 	 * own buffer, so it's safe to run off-loop.
 	 */
-	void finalizeFramingOffLoop() {
+	protected void finalizeFramingOffLoop() {
 		if (!headersCreated) {
 			setEtagAndContentLength();
 		}
@@ -824,42 +815,7 @@ public class HttpResponse {
 
 			java.nio.ByteBuffer cachedMbb = org.deftserver.web.handler.StaticContentHandler.getMappedBuffer(file);
 			if (cachedMbb != null) {
-				if (!headersCreated) {
-					int headerLen = calculateHeadersLength();
-					ByteBuffer headerBuf = ByteBuffer.allocate(headerLen);
-					writeHeadersToBuffer(headerBuf.array(), 0);
-					headerBuf.limit(headerLen);
-					headersCreated = true;
-					ByteBuffer[] srcs = { headerBuf, cachedMbb };
-					long written = 0;
-					do {
-						long n = protocol.write(((SocketChannel) key.channel()), srcs);
-						if (n <= 0) break;
-						written += n;
-					} while (headerBuf.hasRemaining() || cachedMbb.hasRemaining());
-					bytesWritten += written;
-					if (headerBuf.hasRemaining() || cachedMbb.hasRemaining()) {
-						DynamicByteBuffer pending = DynamicByteBuffer.allocate(
-							headerBuf.remaining() + cachedMbb.remaining());
-						pending.put(headerBuf);
-						pending.put(cachedMbb);
-						pending.flip();
-						org.deftserver.io.IOLoop.setAttachment(key, pending.getByteBuffer());
-						key.interestOps(SelectionKey.OP_WRITE);
-					}
-				} else {
-					if (cachedMbb.hasRemaining()) {
-						int written = 0;
-						do {
-							written = protocol.write(((SocketChannel) key.channel()), cachedMbb);
-							bytesWritten += written;
-						} while (written > 0 && cachedMbb.hasRemaining());
-					}
-					if (cachedMbb.hasRemaining()) {
-						org.deftserver.io.IOLoop.setAttachment(key, cachedMbb);
-						key.interestOps(SelectionKey.OP_WRITE);
-					}
-				}
+				bytesWritten += writeFileBuffer(cachedMbb);
 				logger.debug("sent file data, bytes sent: {}, remaining: {}", bytesWritten, cachedMbb.remaining());
 				return bytesWritten;
 			}
@@ -867,42 +823,7 @@ public class HttpResponse {
 			try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
 				FileChannel fc = raf.getChannel();
 				MappedByteBuffer mbb = fc.map(MapMode.READ_ONLY, 0L, fc.size());
-				if (!headersCreated) {
-					int headerLen = calculateHeadersLength();
-					ByteBuffer headerBuf = ByteBuffer.allocate(headerLen);
-					writeHeadersToBuffer(headerBuf.array(), 0);
-					headerBuf.limit(headerLen);
-					headersCreated = true;
-					ByteBuffer[] srcs = { headerBuf, mbb };
-					long written = 0;
-					do {
-						long n = protocol.write(((SocketChannel) key.channel()), srcs);
-						if (n <= 0) break;
-						written += n;
-					} while (headerBuf.hasRemaining() || mbb.hasRemaining());
-					bytesWritten += written;
-					if (headerBuf.hasRemaining() || mbb.hasRemaining()) {
-						DynamicByteBuffer pending = DynamicByteBuffer.allocate(
-							headerBuf.remaining() + mbb.remaining());
-						pending.put(headerBuf);
-						pending.put(mbb);
-						pending.flip();
-						org.deftserver.io.IOLoop.setAttachment(key, pending.getByteBuffer());
-						key.interestOps(SelectionKey.OP_WRITE);
-					}
-				} else {
-					if (mbb.hasRemaining()) {
-						int written = 0;
-						do {
-							written = protocol.write(((SocketChannel) key.channel()), mbb);
-							bytesWritten += written;
-						} while (written > 0 && mbb.hasRemaining());
-					}
-					if (mbb.hasRemaining()) {
-						org.deftserver.io.IOLoop.setAttachment(key, mbb);
-						key.interestOps(SelectionKey.OP_WRITE);
-					}
-				}
+				bytesWritten += writeFileBuffer(mbb);
 				logger.debug("sent file data, bytes sent: {}, remaining: {}", bytesWritten, mbb.remaining());
 			}
 			return bytesWritten;
@@ -927,9 +848,8 @@ public class HttpResponse {
 				return 0;
 			}
 
-			// A range larger than a single mmap window is served in chunks too.
 			if (length > HttpProtocol.FILE_WINDOW_SIZE) {
-				flush(); // write initial line + headers only
+				flush();
 				protocol.streamLargeFile(key, file, start, length);
 				return bytesWritten;
 			}
@@ -939,42 +859,7 @@ public class HttpResponse {
 				java.nio.ByteBuffer sliced = cachedMbb.duplicate();
 				sliced.position((int) start);
 				sliced.limit((int) (start + length));
-				if (!headersCreated) {
-					int headerLen = calculateHeadersLength();
-					ByteBuffer headerBuf = ByteBuffer.allocate(headerLen);
-					writeHeadersToBuffer(headerBuf.array(), 0);
-					headerBuf.limit(headerLen);
-					headersCreated = true;
-					ByteBuffer[] srcs = { headerBuf, sliced };
-					long written = 0;
-					do {
-						long n = protocol.write(((SocketChannel) key.channel()), srcs);
-						if (n <= 0) break;
-						written += n;
-					} while (headerBuf.hasRemaining() || sliced.hasRemaining());
-					bytesWritten += written;
-					if (headerBuf.hasRemaining() || sliced.hasRemaining()) {
-						DynamicByteBuffer pending = DynamicByteBuffer.allocate(
-							headerBuf.remaining() + sliced.remaining());
-						pending.put(headerBuf);
-						pending.put(sliced);
-						pending.flip();
-						org.deftserver.io.IOLoop.setAttachment(key, pending.getByteBuffer());
-						key.interestOps(SelectionKey.OP_WRITE);
-					}
-				} else {
-					if (sliced.hasRemaining()) {
-						int written = 0;
-						do {
-							written = protocol.write(((SocketChannel) key.channel()), sliced);
-							bytesWritten += written;
-						} while (written > 0 && sliced.hasRemaining());
-					}
-					if (sliced.hasRemaining()) {
-						org.deftserver.io.IOLoop.setAttachment(key, sliced);
-						key.interestOps(SelectionKey.OP_WRITE);
-					}
-				}
+				bytesWritten += writeFileBuffer(sliced);
 				logger.debug("sent partial file data, bytes sent: {}, remaining: {}", bytesWritten, sliced.remaining());
 				return bytesWritten;
 			}
@@ -982,48 +867,61 @@ public class HttpResponse {
 			try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
 				FileChannel fc = raf.getChannel();
 				MappedByteBuffer mbb = fc.map(MapMode.READ_ONLY, start, length);
-				if (!headersCreated) {
-					int headerLen = calculateHeadersLength();
-					ByteBuffer headerBuf = ByteBuffer.allocate(headerLen);
-					writeHeadersToBuffer(headerBuf.array(), 0);
-					headerBuf.limit(headerLen);
-					headersCreated = true;
-					ByteBuffer[] srcs = { headerBuf, mbb };
-					long written = 0;
-					do {
-						long n = protocol.write(((SocketChannel) key.channel()), srcs);
-						if (n <= 0) break;
-						written += n;
-					} while (headerBuf.hasRemaining() || mbb.hasRemaining());
-					bytesWritten += written;
-					if (headerBuf.hasRemaining() || mbb.hasRemaining()) {
-						DynamicByteBuffer pending = DynamicByteBuffer.allocate(
-							headerBuf.remaining() + mbb.remaining());
-						pending.put(headerBuf);
-						pending.put(mbb);
-						pending.flip();
-						org.deftserver.io.IOLoop.setAttachment(key, pending.getByteBuffer());
-						key.interestOps(SelectionKey.OP_WRITE);
-					}
-				} else {
-					if (mbb.hasRemaining()) {
-						int written = 0;
-						do {
-							written = protocol.write(((SocketChannel) key.channel()), mbb);
-							bytesWritten += written;
-						} while (written > 0 && mbb.hasRemaining());
-					}
-					if (mbb.hasRemaining()) {
-						org.deftserver.io.IOLoop.setAttachment(key, mbb);
-						key.interestOps(SelectionKey.OP_WRITE);
-					}
-				}
+				bytesWritten += writeFileBuffer(mbb);
 				logger.debug("sent partial file data, bytes sent: {}, remaining: {}", bytesWritten, mbb.remaining());
 			}
 			return bytesWritten;
 		} catch (IOException e) {
 			throw new java.io.UncheckedIOException(e);
 		}
+	}
+
+	private long writeFileBuffer(ByteBuffer fileBuf) throws IOException {
+		long bytesWritten = 0;
+		SocketChannel channel = (SocketChannel) key.channel();
+		if (!headersCreated) {
+			int headerLen = calculateHeadersLength();
+			ByteBuffer headerBuf = ByteBuffer.allocate(headerLen);
+			writeHeadersToBuffer(headerBuf.array(), 0);
+			headerBuf.limit(headerLen);
+			headersCreated = true;
+			ByteBuffer[] srcs = { headerBuf, fileBuf };
+			long written = 0;
+			do {
+				long n = protocol.write(channel, srcs);
+				if (n <= 0) break;
+				written += n;
+			} while (headerBuf.hasRemaining() || fileBuf.hasRemaining());
+			bytesWritten += written;
+			if (headerBuf.hasRemaining()) {
+				DynamicByteBuffer pending = DynamicByteBuffer.allocate(
+					headerBuf.remaining() + fileBuf.remaining());
+				pending.put(headerBuf);
+				pending.put(fileBuf);
+				pending.flip();
+				org.deftserver.io.IOLoop.setAttachment(key, pending.getByteBuffer());
+				key.interestOps(SelectionKey.OP_WRITE);
+				hasDeferredFileBuffer = true;
+			} else if (fileBuf.hasRemaining()) {
+				org.deftserver.io.IOLoop.setAttachment(key, fileBuf);
+				key.interestOps(SelectionKey.OP_WRITE);
+				hasDeferredFileBuffer = true;
+			}
+		} else {
+			if (fileBuf.hasRemaining()) {
+				int written = 0;
+				do {
+					written = protocol.write(channel, fileBuf);
+					bytesWritten += written;
+				} while (written > 0 && fileBuf.hasRemaining());
+			}
+			if (fileBuf.hasRemaining()) {
+				org.deftserver.io.IOLoop.setAttachment(key, fileBuf);
+				key.interestOps(SelectionKey.OP_WRITE);
+				hasDeferredFileBuffer = true;
+			}
+		}
+		return bytesWritten;
 	}
 
 	/** True when this response must carry no body: a HEAD request ({@code suppressBody}), or a
