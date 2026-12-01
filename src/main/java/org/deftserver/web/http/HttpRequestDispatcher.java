@@ -101,6 +101,11 @@ public class HttpRequestDispatcher {
 					logger.error("Unhandled throwable in virtual-thread handler dispatch — sending 500", e);
 					ioLoop.addCallback(() -> {
 						try {
+							if (response.hasFlushedHeaders()) {
+								response.getProtocol().closeChannel(response.getChannel());
+								return;
+							}
+							response.resetForError();
 							response.setStatusCode(500);
 							response.setHeader("Content-Type", "text/plain; charset=utf-8");
 							response.setHeader("X-Content-Type-Options", "nosniff");
@@ -130,6 +135,11 @@ public class HttpRequestDispatcher {
 			} catch (RuntimeException | StackOverflowError | LinkageError e) {
 				logger.error("Unhandled error in synchronous handler dispatch — sending 500", e);
 				try {
+					if (response.hasFlushedHeaders()) {
+						response.getProtocol().closeChannel(response.getChannel());
+						return true;
+					}
+					response.resetForError();
 					response.setStatusCode(500);
 					response.setHeader("Content-Type", "text/plain; charset=utf-8");
 					response.setHeader("X-Content-Type-Options", "nosniff");
@@ -185,6 +195,11 @@ public class HttpRequestDispatcher {
 				}
 			}
 		} catch (HttpException he) {
+			if (response.hasFlushedHeaders()) {
+				response.getProtocol().closeChannel(response.getChannel());
+				return;
+			}
+			response.resetForError();
 			response.setStatusCode(he.getStatusCode());
 			response.setHeader("Content-Type", "text/plain; charset=utf-8");
 			response.setHeader("X-Content-Type-Options", "nosniff");

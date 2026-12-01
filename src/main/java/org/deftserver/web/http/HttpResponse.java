@@ -459,6 +459,17 @@ public class HttpResponse {
 	 * so it never re-frames an in-flight response. Touches only the request headers and this response's
 	 * own buffer, so it's safe to run off-loop.
 	 */
+	protected void resetForError() {
+		responseData.clear();
+		compressionEncoding = null;
+		useChunked = false;
+		framingFinalized = false;
+		removeHeader("Content-Encoding");
+		removeHeader("Transfer-Encoding");
+		removeHeader("Content-Length");
+		removeHeader("ETag");
+	}
+
 	protected void finalizeFramingOffLoop() {
 		if (!headersCreated) {
 			setEtagAndContentLength();
@@ -531,6 +542,10 @@ public class HttpResponse {
 				responseData.put(compressed);
 			} catch (IOException e) {
 				logger.error("Error compressing response: {}", e.getMessage());
+				compressionEncoding = null;
+				useChunked = false;
+				removeHeader("Content-Encoding");
+				removeHeader("Transfer-Encoding");
 			}
 		}
 

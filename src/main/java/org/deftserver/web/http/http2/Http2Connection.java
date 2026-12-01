@@ -60,10 +60,12 @@ public class Http2Connection {
 	private boolean pendingEndStream = false;
 	private final ByteArrayOutputStream headerBlockBuilder = new ByteArrayOutputStream();
 	private int maxClientStreamId = 0;
+	private long lastRstWindowStart = 0;
 	private int recentRstCount = 0;
 	private long lastControlFrameWindowStart = 0;
 	private int controlFramesInWindow = 0;
 	private boolean closed = false;
+	private final ByteArrayOutputStream headerEncodeOut = new ByteArrayOutputStream(512);
 
 	private static class PendingData {
 		final int streamId;
@@ -263,7 +265,12 @@ public class Http2Connection {
 			case Http2Frame.TYPE_PING:
 				handlePing(frame);
 				break;
-			case Http2Frame.TYPE_RST_STREAM:
+			case Http2Frame.TYPE_RST_STREAM: {
+				long nowRst = protocol.getIOLoop().getCurrentTime();
+				if (lastRstWindowStart == 0 || nowRst - lastRstWindowStart >= 10_000) {
+					lastRstWindowStart = nowRst;
+					recentRstCount = 0;
+				}
 				recentRstCount++;
 				if (recentRstCount > 200) {
 					connectionError(ENHANCE_YOUR_CALM, "RST_STREAM flood");
@@ -271,6 +278,7 @@ public class Http2Connection {
 				}
 				handleRstStream(frame);
 				break;
+			}
 			case Http2Frame.TYPE_GOAWAY:
 				if (frame.streamId != 0) {
 					connectionError(PROTOCOL_ERROR, "GOAWAY must be on stream 0");
@@ -672,6 +680,7 @@ public class Http2Connection {
 		if (stream != null) {
 			stream.setState(Http2Stream.STATE_CLOSED);
 		}
+		purgeStreamPendingData(frame.streamId);
 	}
 
 	private void dispatchRequest(Http2Stream stream) {
@@ -787,9 +796,9 @@ public class Http2Connection {
 			logger.debug("sendHeaders: streamId={}, headers={}, endStream={}", streamId, headers, endStream);
 		}
 		try {
-			ByteArrayOutputStream baos = new ByteArrayOutputStream();
-			hpackWriter.writeHeaders(baos, headers);
-			byte[] payload = baos.toByteArray();
+			headerEncodeOut.reset();
+			hpackWriter.writeHeaders(headerEncodeOut, headers);
+			byte[] payload = headerEncodeOut.toByteArray();
 			int offset = 0;
 			boolean first = true;
 			while (offset < payload.length || first) {
@@ -1071,12 +1080,24 @@ public class Http2Connection {
 	 * Raises a stream error (RFC 7540 §5.4.2): emits a {@code RST_STREAM} with {@code errorCode} for the
 	 * given stream and drops it. The connection itself stays open.
 	 */
+	private void purgeStreamPendingData(int streamId) {
+		Iterator<PendingData> it = pendingDataQueue.iterator();
+		while (it.hasNext()) {
+			PendingData p = it.next();
+			if (p.streamId == streamId) {
+				p.close();
+				it.remove();
+			}
+		}
+	}
+
 	private void streamError(int streamId, int errorCode) {
 		writeFrame(Http2Frame.TYPE_RST_STREAM, 0, streamId, intToBytes(errorCode));
 		Http2Stream s = streams.remove(streamId);
 		if (s != null) {
 			s.setState(Http2Stream.STATE_CLOSED);
 		}
+		purgeStreamPendingData(streamId);
 		tryWrite();
 	}
 

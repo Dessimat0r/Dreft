@@ -67,7 +67,7 @@ public class Timeout implements Comparable<Timeout> {
 	public static Timeout newKeepAliveTimeout(final IOLoop ioLoop, final SelectableChannel clientChannel, long keepAliveTimeout) {
 		return new Timeout(
 				System.currentTimeMillis() + keepAliveTimeout,
-				new AsyncCallback() { public void onCallback() { Closeables.closeQuietly(ioLoop, clientChannel); } },
+				new AsyncCallback() { public void onCallback() { ioLoop.closeChannelWithHandler(clientChannel); } },
 				clientChannel
 		);
 	}

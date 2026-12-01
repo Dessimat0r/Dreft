@@ -15,6 +15,8 @@ public class JMXDebuggableTimeoutManager implements TimeoutManager, TimeoutManag
 
 	private java.util.PriorityQueue<Timeout> timeouts = new java.util.PriorityQueue<>();
 	private final Map<SelectableChannel, Timeout> index = new HashMap<>();
+	private volatile int timeoutCount = 0;
+	private volatile int keepAliveCount = 0;
 
 	{ 	// instance initialization block
 		MXBeanUtil.registerMXBean(this, "TimeoutManager"); 
@@ -35,15 +37,10 @@ public class JMXDebuggableTimeoutManager implements TimeoutManager, TimeoutManag
 		timeouts.add(timeout);
 		index.put(channel, timeout);
 		purgeCancelledIfNeeded();
+		timeoutCount = timeouts.size();
+		keepAliveCount = index.size();
 	}
 
-	/**
-	 * Compacts the queue when dead (cancelled) entries dominate it. Cancellation stays O(1) (we
-	 * just flag the Timeout and leave the node in the heap), but under sustained keep-alive churn
-	 * those dead nodes would otherwise accumulate until their original deadlines elapse. Rebuilding
-	 * the heap (O(n)) only when more than half the entries are dead keeps the work amortised O(1)
-	 * per add while bounding memory to ~2× the live timeout count.
-	 */
 	private void purgeCancelledIfNeeded() {
 		if (cancelledCount > 64 && cancelledCount * 2 > timeouts.size()) {
 			java.util.List<Timeout> live = new java.util.ArrayList<>(timeouts.size());
@@ -54,14 +51,15 @@ public class JMXDebuggableTimeoutManager implements TimeoutManager, TimeoutManag
 			}
 			timeouts = new java.util.PriorityQueue<>(live);
 			cancelledCount = 0;
+			timeoutCount = timeouts.size();
 		}
 	}
 
-	/** Schedules a generic (non-channel-keyed) timeout, e.g. a header- or body-read deadline. */
 	@Override
 	public void addTimeout(Timeout timeout) {
 		logger.debug("added generic timeout: {}", timeout);
 		timeouts.add(timeout);
+		timeoutCount = timeouts.size();
 	}
 
 	/** True if a keep-alive timeout is currently registered for the given channel. */
@@ -110,21 +108,19 @@ public class JMXDebuggableTimeoutManager implements TimeoutManager, TimeoutManag
 			}
 			logger.debug("Timeout triggered: {}", candidate);
 		}
+		timeoutCount = timeouts.size();
+		keepAliveCount = index.size();
 		return timeouts.isEmpty() ? Long.MAX_VALUE : Math.max(1, timeouts.peek().getTimeout() - now);
 	}
 
-	// implements TimeoutMXBean
-
-	/** JMX: number of live keep-alive (channel-keyed) timeouts. */
 	@Override
 	public int getNumberOfKeepAliveTimeouts() {
-		return index.size();
+		return keepAliveCount;
 	}
 
-	/** JMX: total entries in the timeout queue (including not-yet-purged cancelled ones). */
 	@Override
 	public int getNumberOfTimeouts() {
-		return timeouts.size();
+		return timeoutCount;
 	}
 
 }

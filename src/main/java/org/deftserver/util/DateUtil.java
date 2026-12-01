@@ -36,39 +36,30 @@ public class DateUtil {
 		.toFormatter(Locale.US);
 	private static final ZoneId GMT_ZONE = ZoneId.of("GMT");
 
-	private static volatile long lastSeconds = 0;
-	private static volatile String cachedDateString = "";
-	private static volatile long lastFormattedMillis = -1;
-	private static volatile String cachedFormattedString = "";
+	private record CachedDate(long epoch, String formatted) {}
+
+	private static volatile CachedDate currentCache = new CachedDate(-1, "");
+	private static volatile CachedDate formattedCache = new CachedDate(-1, "");
 
 	public static String getCurrentAsString() {
 		long nowSeconds = System.currentTimeMillis() / 1000;
-		if (nowSeconds != lastSeconds) {
-			synchronized (DateUtil.class) {
-				if (nowSeconds != lastSeconds) {
-					cachedDateString = OUTPUT_FORMATTER.format(ZonedDateTime.ofInstant(Instant.ofEpochSecond(nowSeconds), GMT_ZONE));
-					lastSeconds = nowSeconds;
-				}
-			}
+		CachedDate c = currentCache;
+		if (c.epoch() == nowSeconds) {
+			return c.formatted();
 		}
-		return cachedDateString;
+		String formatted = OUTPUT_FORMATTER.format(ZonedDateTime.ofInstant(Instant.ofEpochSecond(nowSeconds), GMT_ZONE));
+		currentCache = new CachedDate(nowSeconds, formatted);
+		return formatted;
 	}
 
 	public static String formatToRFC1123(long epochMillis) {
-		long cachedMillis = lastFormattedMillis;
-		String cachedStr = cachedFormattedString;
-		if (epochMillis == cachedMillis && cachedStr != null && !cachedStr.isEmpty()) {
-			return cachedStr;
+		CachedDate c = formattedCache;
+		if (c.epoch() == epochMillis) {
+			return c.formatted();
 		}
-		synchronized (DateUtil.class) {
-			if (epochMillis == lastFormattedMillis) {
-				return cachedFormattedString;
-			}
-			String formatted = OUTPUT_FORMATTER.format(ZonedDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), GMT_ZONE));
-			cachedFormattedString = formatted;
-			lastFormattedMillis = epochMillis;
-			return formatted;
-		}
+		String formatted = OUTPUT_FORMATTER.format(ZonedDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), GMT_ZONE));
+		formattedCache = new CachedDate(epochMillis, formatted);
+		return formatted;
 	}
 
 	/** Parses an HTTP-date in any of the three RFC 9110 formats (IMF-fixdate, obsolete RFC 850,

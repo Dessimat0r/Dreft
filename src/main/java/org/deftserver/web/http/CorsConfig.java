@@ -1,43 +1,38 @@
 package org.deftserver.web.http;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 
 public class CorsConfig {
 
-	private final List<String> allowedOrigins = new ArrayList<>();
-	private final List<String> allowedMethods = new ArrayList<>();
-	private final List<String> allowedHeaders = new ArrayList<>();
-	private boolean allowCredentials = false;
-	private Long maxAge;
+	private volatile List<String> allowedOrigins = List.of();
+	private volatile List<String> allowedMethods = List.of();
+	private volatile List<String> allowedHeaders = List.of();
+	private volatile boolean allowCredentials = false;
+	private volatile Long maxAge;
 
 	public List<String> getAllowedOrigins() {
-		return Collections.unmodifiableList(allowedOrigins);
+		return allowedOrigins;
 	}
 
 	public void setAllowedOrigins(String... origins) {
-		this.allowedOrigins.clear();
-		this.allowedOrigins.addAll(Arrays.asList(origins));
+		this.allowedOrigins = origins == null ? List.of() : List.copyOf(Arrays.asList(origins));
 	}
 
 	public List<String> getAllowedMethods() {
-		return Collections.unmodifiableList(allowedMethods);
+		return allowedMethods;
 	}
 
 	public void setAllowedMethods(String... methods) {
-		this.allowedMethods.clear();
-		this.allowedMethods.addAll(Arrays.asList(methods));
+		this.allowedMethods = methods == null ? List.of() : List.copyOf(Arrays.asList(methods));
 	}
 
 	public List<String> getAllowedHeaders() {
-		return Collections.unmodifiableList(allowedHeaders);
+		return allowedHeaders;
 	}
 
 	public void setAllowedHeaders(String... headers) {
-		this.allowedHeaders.clear();
-		this.allowedHeaders.addAll(Arrays.asList(headers));
+		this.allowedHeaders = headers == null ? List.of() : List.copyOf(Arrays.asList(headers));
 	}
 
 	public boolean isAllowCredentials() {
@@ -52,7 +47,6 @@ public class CorsConfig {
 		return maxAge;
 	}
 
-	/** Sets the {@code Access-Control-Max-Age} (preflight cache lifetime in seconds; must be >= 0). */
 	public void setMaxAge(Long maxAge) {
 		if (maxAge != null && maxAge < 0) {
 			throw new IllegalArgumentException("maxAge must be non-negative");
@@ -62,7 +56,8 @@ public class CorsConfig {
 
 	public boolean isOriginAllowed(String origin) {
 		if (origin == null) return false;
-		if (allowedOrigins.contains("*")) return true;
-		return allowedOrigins.contains(origin);
+		List<String> origins = allowedOrigins;
+		if (origins.contains("*")) return true;
+		return origins.contains(origin);
 	}
 }

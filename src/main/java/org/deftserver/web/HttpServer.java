@@ -206,15 +206,27 @@ public class HttpServer {
 	 */
 	public void stop() {
 		logger.debug("Stopping HTTP server");
-		for (IOLoop ioLoop : ioLoops) {
+		List<IOLoop> loops = new java.util.ArrayList<>(ioLoops);
+		List<ServerSocketChannel> servers = new java.util.ArrayList<>(serverChannels);
+		ioLoops.clear();
+		serverChannels.clear();
+		sslServerChannels.clear();
+		if (loops.isEmpty()) {
+			for (ServerSocketChannel channel : servers) {
+				Closeables.closeQuietly(channel);
+			}
+			return;
+		}
+		for (IOLoop ioLoop : loops) {
 			ioLoop.addCallback(() -> {
 				if (ioLoop != IOLoop.INSTANCE) {
 					ioLoop.dispose();
+				} else {
+					for (ServerSocketChannel channel : servers) {
+						ioLoop.closeChannelWithHandler(channel);
+					}
 				}
 			});
-		}
-		for (ServerSocketChannel channel : serverChannels) {
-			Closeables.closeQuietly(channel);
 		}
 	}
 

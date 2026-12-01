@@ -29,4 +29,24 @@ public class MalFormedHttpRequest extends HttpRequest {
 		return h;
 	}
 
+	@Override
+	protected void setRemoteHost(java.net.InetAddress host) {
+	}
+
+	@Override
+	protected void setServerHost(java.net.InetAddress host) {
+	}
+
+	@Override
+	protected void setRemotePort(int port) {
+	}
+
+	@Override
+	protected void setServerPort(int port) {
+	}
+
+	@Override
+	protected void setSecure(boolean secure) {
+	}
+
 }

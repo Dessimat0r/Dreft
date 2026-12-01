@@ -294,7 +294,8 @@ public class HttpUtil {
 			return "";
 		}
 		String info = file.getAbsolutePath() + ":" + file.lastModified() + ":" + file.length();
-		return "\"" + getEtag(digestInstance, info.getBytes(java.nio.charset.StandardCharsets.UTF_8), 0, info.length()) + "\"";
+		byte[] infoBytes = info.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+		return "\"" + getEtag(digestInstance, infoBytes, 0, infoBytes.length) + "\"";
 	}
 
 	/**
@@ -306,41 +307,50 @@ public class HttpUtil {
 		if (acceptEncoding == null) return false;
 		int len = acceptEncoding.length();
 		int i = 0;
+		boolean gzipExplicit = false;
+		boolean gzipAccepted = false;
+		boolean wildcardAccepted = false;
 		while (i < len) {
-			while (i < len && acceptEncoding.charAt(i) == ' ') i++;
+			while (i < len && (acceptEncoding.charAt(i) == ' ' || acceptEncoding.charAt(i) == '\t')) i++;
 			int tokenStart = i;
 			while (i < len && acceptEncoding.charAt(i) != ',' && acceptEncoding.charAt(i) != ';') i++;
 			int tokenEnd = i;
-			while (tokenEnd > tokenStart && acceptEncoding.charAt(tokenEnd - 1) == ' ') tokenEnd--;
-			
+			while (tokenEnd > tokenStart && (acceptEncoding.charAt(tokenEnd - 1) == ' ' || acceptEncoding.charAt(tokenEnd - 1) == '\t')) tokenEnd--;
+
 			int tokenLen = tokenEnd - tokenStart;
-			boolean isGzipOrWild = (tokenLen == 1 && acceptEncoding.charAt(tokenStart) == '*') ||
-				(tokenLen == 4 && acceptEncoding.regionMatches(true, tokenStart, "gzip", 0, 4));
-				
+			boolean isGzip = tokenLen == 4 && acceptEncoding.regionMatches(true, tokenStart, "gzip", 0, 4);
+			boolean isWild = tokenLen == 1 && acceptEncoding.charAt(tokenStart) == '*';
+
 			double q = 1.0;
 			while (i < len && acceptEncoding.charAt(i) == ';') {
 				i++;
-				while (i < len && acceptEncoding.charAt(i) == ' ') i++;
-				if (i + 2 < len && acceptEncoding.charAt(i) == 'q' && acceptEncoding.charAt(i + 1) == '=') {
+				while (i < len && (acceptEncoding.charAt(i) == ' ' || acceptEncoding.charAt(i) == '\t')) i++;
+				if (i + 2 < len && (acceptEncoding.charAt(i) == 'q' || acceptEncoding.charAt(i) == 'Q') && acceptEncoding.charAt(i + 1) == '=') {
 					i += 2;
-					while (i < len && acceptEncoding.charAt(i) == ' ') i++;
+					while (i < len && (acceptEncoding.charAt(i) == ' ' || acceptEncoding.charAt(i) == '\t')) i++;
 					int qStart = i;
 					while (i < len && acceptEncoding.charAt(i) != ',' && acceptEncoding.charAt(i) != ';') i++;
 					int qEnd = i;
-					while (qEnd > qStart && acceptEncoding.charAt(qEnd - 1) == ' ') qEnd--;
+					while (qEnd > qStart && (acceptEncoding.charAt(qEnd - 1) == ' ' || acceptEncoding.charAt(qEnd - 1) == '\t')) qEnd--;
 					try {
 						q = Double.parseDouble(acceptEncoding.substring(qStart, qEnd));
 					} catch (NumberFormatException e) {
 						q = 0.0;
 					}
+					if (Double.isNaN(q) || q < 0.0) q = 0.0;
 				} else {
 					while (i < len && acceptEncoding.charAt(i) != ',' && acceptEncoding.charAt(i) != ';') i++;
 				}
 			}
-			if (isGzipOrWild && q > 0.0) return true;
+			if (isGzip) {
+				gzipExplicit = true;
+				if (q > 0.0) gzipAccepted = true;
+			} else if (isWild && q > 0.0) {
+				wildcardAccepted = true;
+			}
 			if (i < len && acceptEncoding.charAt(i) == ',') i++;
 		}
-		return false;
+		return gzipExplicit ? gzipAccepted : wildcardAccepted;
 	}
 
 	/** Parses an {@code Accept}-family header into the acceptable values ordered by descending
@@ -486,15 +496,19 @@ public class HttpUtil {
 		double bestQ = 0.0;
 		String bestType = null;
 		int bestPref = -1;
+		double wildcardQ = 0.0;
+		boolean brRejected = false;
+		boolean zstdRejected = false;
+		boolean gzipRejected = false;
 		int len = acceptEncoding.length();
 		int idx = 0;
 		while (idx < len) {
 			int nextComma = acceptEncoding.indexOf(',', idx);
 			int endSegment = (nextComma == -1) ? len : nextComma;
-			
+
 			int firstSemi = acceptEncoding.indexOf(';', idx);
 			int endType = (firstSemi == -1 || firstSemi > endSegment) ? endSegment : firstSemi;
-			
+
 			int tStart = idx;
 			while (tStart < endType && (acceptEncoding.charAt(tStart) == ' ' || acceptEncoding.charAt(tStart) == '\t')) {
 				tStart++;
@@ -503,7 +517,7 @@ public class HttpUtil {
 			while (tEnd > tStart && (acceptEncoding.charAt(tEnd - 1) == ' ' || acceptEncoding.charAt(tEnd - 1) == '\t')) {
 				tEnd--;
 			}
-			
+
 			int encLen = tEnd - tStart;
 			if (encLen > 0) {
 				double q = 1.0;
@@ -520,7 +534,7 @@ public class HttpUtil {
 						while (pEnd > pStart && (acceptEncoding.charAt(pEnd - 1) == ' ' || acceptEncoding.charAt(pEnd - 1) == '\t')) {
 							pEnd--;
 						}
-						if (pEnd - pStart > 2 && acceptEncoding.charAt(pStart) == 'q' && acceptEncoding.charAt(pStart + 1) == '=') {
+						if (pEnd - pStart > 2 && (acceptEncoding.charAt(pStart) == 'q' || acceptEncoding.charAt(pStart) == 'Q') && acceptEncoding.charAt(pStart + 1) == '=') {
 							int qStart = pStart + 2;
 							while (qStart < pEnd && (acceptEncoding.charAt(qStart) == ' ' || acceptEncoding.charAt(qStart) == '\t')) {
 								qStart++;
@@ -541,28 +555,34 @@ public class HttpUtil {
 						pIdx = endParam + 1;
 					}
 				}
-				if (q > 0.0) {
+				boolean isBr = encLen == 2 && acceptEncoding.regionMatches(true, tStart, "br", 0, 2);
+				boolean isZstd = encLen == 4 && acceptEncoding.regionMatches(true, tStart, "zstd", 0, 4);
+				boolean isGzip = encLen == 4 && acceptEncoding.regionMatches(true, tStart, "gzip", 0, 4);
+				boolean isWild = encLen == 1 && acceptEncoding.charAt(tStart) == '*';
+				if (q == 0.0) {
+					if (isBr) brRejected = true;
+					else if (isZstd) zstdRejected = true;
+					else if (isGzip) gzipRejected = true;
+				} else if (isWild) {
+					if (q > wildcardQ) {
+						wildcardQ = q;
+					}
+				} else {
 					int pref = 0;
 					String type = null;
-					if (encLen == 2 && acceptEncoding.regionMatches(true, tStart, "br", 0, 2) && BROTLI_SUPPORTED) {
+					if (isBr && BROTLI_SUPPORTED) {
 						pref = 3;
 						type = "br";
-					} else if (encLen == 4 && acceptEncoding.regionMatches(true, tStart, "zstd", 0, 4) && ZSTD_SUPPORTED) {
+					} else if (isZstd && ZSTD_SUPPORTED) {
 						pref = 2;
 						type = "zstd";
-					} else if (encLen == 4 && acceptEncoding.regionMatches(true, tStart, "gzip", 0, 4)) {
-						pref = 1;
-						type = "gzip";
-					} else if (encLen == 1 && acceptEncoding.charAt(tStart) == '*') {
+					} else if (isGzip) {
 						pref = 1;
 						type = "gzip";
 					}
 					if (pref > 0) {
-						if (q > bestQ) {
+						if (q > bestQ || (q == bestQ && pref > bestPref)) {
 							bestQ = q;
-							bestType = type;
-							bestPref = pref;
-						} else if (q == bestQ && pref > bestPref) {
 							bestType = type;
 							bestPref = pref;
 						}
@@ -570,6 +590,9 @@ public class HttpUtil {
 				}
 			}
 			idx = endSegment + 1;
+		}
+		if (wildcardQ > 0.0 && !gzipRejected && (wildcardQ > bestQ || (wildcardQ == bestQ && bestPref < 1))) {
+			bestType = "gzip";
 		}
 		return bestType;
 	}

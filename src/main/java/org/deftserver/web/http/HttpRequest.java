@@ -258,16 +258,22 @@ public class HttpRequest {
 			if (!isHttp11 && !"HTTP/1.0".equals(version)) {
 				throw new HttpException(505, "HTTP Version Not Supported", "The requested HTTP version is not supported");
 			}
-			this.headers = new HashMap<String, String>(headers);
+			HashMap<String, String> normalized = new HashMap<>();
+			for (Map.Entry<String, String> entry : headers.entrySet()) {
+				if (entry.getKey() != null) {
+					normalized.put(entry.getKey().toLowerCase(Locale.ROOT), entry.getValue());
+				}
+			}
+			this.headers = normalized;
 			this.um_headers = Collections.unmodifiableMap(this.headers);
 			parameters = parseParameters(elem1);
 		} else {
 			version = null;
 			requestedPath = null;
 			method = null;
-			this.headers = null;
-			this.um_headers = null;
-			parameters = null;
+			this.headers = Collections.emptyMap();
+			this.um_headers = Collections.emptyMap();
+			parameters = Collections.emptyMap();
 		}
 		
 		String connection = getHeader("Connection");
@@ -435,9 +441,9 @@ public class HttpRequest {
 			version = null;
 			requestedPath = null;
 			method = null;
-			this.headers = null;
-			this.um_headers = null;
-			parameters = null;
+			this.headers = Collections.emptyMap();
+			this.um_headers = Collections.emptyMap();
+			parameters = Collections.emptyMap();
 			chunked = false;
 		}
 		String connection = getHeader("Connection");
@@ -696,7 +702,7 @@ public class HttpRequest {
 	/** Bytes received so far for the body (decoded for chunked), used to decide whether finalization is
 	 *  heavy enough to offload. */
 	private int currentRawBodyLength() {
-		return chunked ? chunkedBody.size() : rawBody.limit();
+		return chunked ? (chunkedBody == null ? 0 : chunkedBody.size()) : (rawBody == null ? 0 : rawBody.limit());
 	}
 
 	/** True once {@link #putContentData} has received the whole body but deferred the (heavy)
@@ -715,46 +721,46 @@ public class HttpRequest {
 	public void finalizeContent() throws IOException {
 		finalizationPending = false;
 		logger.debug("finalizing body; raw body length: {}", currentRawBodyLength());
-		if (TEST_FINALIZE_DELAY_MS > 0) {
-			// Test hook only: simulate a CPU-heavy finalization so a probe can verify the loop stays live.
-			try { Thread.sleep(TEST_FINALIZE_DELAY_MS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-		}
-		String contentEncoding = headers.get("content-encoding");
-		boolean compressed = contentEncoding != null && !isBlank(contentEncoding);
+		try {
+			if (TEST_FINALIZE_DELAY_MS > 0) {
+				try { Thread.sleep(TEST_FINALIZE_DELAY_MS); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+			}
+			String contentEncoding = headers.get("content-encoding");
+			boolean compressed = contentEncoding != null && !isBlank(contentEncoding);
 
-		// Fast path: an uncompressed, non-chunked body is already contiguous in rawBody's exactly-sized
-		// backing array (allocate(contentLength)), so parse it in place — no intermediate full-body byte[]
-		// copy. This is the common large-POST case (the one that triggers off-loop finalization), so it
-		// saves up to MAX_BODY_SIZE of allocation + memcpy per request.
-		if (!compressed && !chunked) {
+			if (!compressed && !chunked) {
+				if (!multipart) {
+					body = new String(rawBody.array(), rawBody.arrayOffset(), rawBody.limit(), StandardCharsets.ISO_8859_1);
+					if ("application/x-www-form-urlencoded".equals(contentType)) {
+						postParameters = parseParameters2(body);
+					}
+				} else {
+					parseMultipartParts(rawBody.duplicate());
+				}
+				return;
+			}
+
+			byte[] rawBytes;
+			if (chunked) {
+				rawBytes = chunkedBody.toByteArray();
+			} else {
+				rawBytes = new byte[rawBody.limit()];
+				System.arraycopy(rawBody.array(), 0, rawBytes, 0, rawBody.limit());
+			}
+			if (compressed) {
+				rawBytes = org.deftserver.util.HttpUtil.decompress(rawBytes, contentEncoding);
+			}
 			if (!multipart) {
-				body = new String(rawBody.array(), rawBody.arrayOffset(), rawBody.limit(), StandardCharsets.ISO_8859_1);
+				body = new String(rawBytes, StandardCharsets.ISO_8859_1);
 				if ("application/x-www-form-urlencoded".equals(contentType)) {
 					postParameters = parseParameters2(body);
 				}
 			} else {
-				parseMultipartParts(rawBody.duplicate());
+				parseMultipartParts(ByteBuffer.wrap(rawBytes));
 			}
-			return;
-		}
-
-		byte[] rawBytes;
-		if (chunked) {
-			rawBytes = chunkedBody.toByteArray();
-		} else {
-			rawBytes = new byte[rawBody.limit()];
-			System.arraycopy(rawBody.array(), 0, rawBytes, 0, rawBody.limit());
-		}
-		if (compressed) {
-			rawBytes = org.deftserver.util.HttpUtil.decompress(rawBytes, contentEncoding);
-		}
-		if (!multipart) {
-			body = new String(rawBytes, StandardCharsets.ISO_8859_1);
-			if ("application/x-www-form-urlencoded".equals(contentType)) {
-				postParameters = parseParameters2(body);
-			}
-		} else {
-			parseMultipartParts(ByteBuffer.wrap(rawBytes));
+		} finally {
+			rawBody = null;
+			chunkedBody = null;
 		}
 	}
 
@@ -1008,7 +1014,7 @@ public class HttpRequest {
 
 	/** Case-insensitive lookup of a single header value, or null if absent. */
 	public String getHeader(String name) {
-		if (name == null) return null;
+		if (name == null || headers == null) return null;
 		switch (name.length()) {
 			case 4:
 				if (name.equalsIgnoreCase("host")) return headers.get("host");

@@ -1,7 +1,6 @@
 package org.deftserver.example.kv;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.nio.channels.SocketChannel;
 
 import org.deftserver.io.AsynchronousSocket;
@@ -28,18 +27,35 @@ public class KeyValueStoreClient {
 
 	/** Opens a non-blocking connection to the store. */
 	public void connect() {
+		connect(new AsyncResult<Boolean>() {
+			@Override public void onSuccess(Boolean result) {}
+			@Override public void onFailure(Throwable caught) {
+				logger.error("Failed to connect to KeyValueStore", caught);
+			}
+		});
+	}
+
+	public void connect(AsyncResult<Boolean> cb) {
 		try {
-			channel = SocketChannel.open(new InetSocketAddress(host, port));
+			channel = SocketChannel.open();
 			channel.configureBlocking(false);
 			socket = new AsynchronousSocket(channel);
+			socket.connect(host, port, cb);
 		} catch (IOException e) {
-			e.printStackTrace();
+			cb.onFailure(e);
+		}
+	}
+
+	public void close() {
+		if (socket != null) {
+			socket.close();
+			socket = null;
 		}
 	}
 	
 	/** Sends a GET command and delivers the value to {@code cb}. */
 	public void get(String value, AsyncResult<String> cb) {
-		socket.write("GET deft\r\n", new WriteCallback(cb));
+		socket.write("GET " + value + "\r\n", new WriteCallback(cb));
 	}
 
 	public java.util.concurrent.CompletableFuture<String> get(String value) {

@@ -35,21 +35,15 @@ public class AsynchronousSocket implements IOHandler {
 		java.net.InetSocketAddress resolve(String host, int port) throws Exception;
 	}
 
-	private static DnsResolver dnsResolver = java.net.InetSocketAddress::new;
+	private static volatile DnsResolver dnsResolver = java.net.InetSocketAddress::new;
 
 	private static final java.util.concurrent.ExecutorService dnsExecutor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
 
-	private static class DnsCacheEntry {
-		final InetSocketAddress address;
-		final long expiry;
-		DnsCacheEntry(InetSocketAddress address, long expiry) {
-			this.address = address;
-			this.expiry = expiry;
-		}
-	}
+	private record DnsCacheEntry(InetSocketAddress address, long expiry) {}
 
 	private static final java.util.concurrent.ConcurrentHashMap<String, DnsCacheEntry> dnsCache = new java.util.concurrent.ConcurrentHashMap<>();
 	private static final long DNS_CACHE_TTL_MS = 10000;
+	private static final int DNS_CACHE_MAX_SIZE = 1024;
 
 	/** Overrides the DNS resolver used for connects (e.g. to inject a stub in tests); defaults to the
 	 *  blocking {@link java.net.InetSocketAddress} resolution run on a virtual thread. */
@@ -143,15 +137,27 @@ public class AsynchronousSocket implements IOHandler {
 					String cacheKey = host + ":" + port;
 					long now = System.currentTimeMillis();
 					DnsCacheEntry entry = dnsCache.get(cacheKey);
-					if (entry != null && entry.expiry > now) {
-						address = entry.address;
+					if (entry != null && entry.expiry() > now) {
+						address = entry.address();
 					} else {
 						address = dnsResolver.resolve(host, port);
-						dnsCache.put(cacheKey, new DnsCacheEntry(address, System.currentTimeMillis() + DNS_CACHE_TTL_MS));
+						if (address != null && !address.isUnresolved()) {
+							if (dnsCache.size() >= DNS_CACHE_MAX_SIZE) {
+								dnsCache.entrySet().removeIf(e -> e.getValue().expiry() <= now);
+								if (dnsCache.size() >= DNS_CACHE_MAX_SIZE) {
+									dnsCache.clear();
+								}
+							}
+							dnsCache.put(cacheKey, new DnsCacheEntry(address, System.currentTimeMillis() + DNS_CACHE_TTL_MS));
+						}
 					}
 					ioLoop.addCallback(() -> {
 						try {
-							((SocketChannel) channel).connect(address);
+							if (((SocketChannel) channel).connect(address)) {
+								interestOps &= ~SelectionKey.OP_CONNECT;
+								ioLoop.updateHandler(channel, interestOps |= SelectionKey.OP_READ);
+								invokeConnectSuccessfulCallback();
+							}
 						} catch (IOException e) {
 							logger.error("Failed to connect to: {}, message: {} ", host, e.getMessage());
 							invokeConnectFailureCallback(e);
@@ -227,9 +233,10 @@ public class AsynchronousSocket implements IOHandler {
 				invokeConnectSuccessfulCallback();
 				interestOps &= ~SelectionKey.OP_CONNECT;
 				ioLoop.updateHandler(channel, interestOps |= SelectionKey.OP_READ);
-			} catch (ConnectException e) {
+			} catch (IOException e) {
 				logger.warn("Connect failed: {}", e.getMessage());
 				invokeConnectFailureCallback(e);
+				close();
 			}
 		}
 	}
@@ -270,12 +277,10 @@ public class AsynchronousSocket implements IOHandler {
 				}
 			}
 		}
-		if (read == -1) {	// EOF
+		if (read == -1) {
 			reachedEOF = true;
 			ioLoop.updateHandler(channel, interestOps &= ~SelectionKey.OP_READ);
-			if (readBuffer.length() > 0) {
-				checkReadState();
-			}
+			checkReadState();
 			return;
 		}
 		logger.debug("readBuffer size: {}", readBuffer.length());

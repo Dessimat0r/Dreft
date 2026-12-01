@@ -14,8 +14,9 @@ import java.util.HashMap;
 
 public abstract class RequestHandler {
 
-	private final Map<HttpVerb, Boolean> asynchVerbs;
-	private final Map<HttpVerb, Boolean> authVerbs;
+	private final java.util.EnumSet<HttpVerb> asynchVerbs;
+	private final java.util.EnumSet<HttpVerb> authVerbs;
+	private final boolean headOverridden;
 	private org.deftserver.web.http.CorsConfig corsConfig;
 
 	/** The per-resource CORS policy for this handler, or null if CORS is not configured. */
@@ -35,14 +36,19 @@ public abstract class RequestHandler {
 	 *  overridden and which carry the {@code @Asynchronous}/{@code @Authenticated} annotations, so
 	 *  per-request dispatch (405/Allow, async offload, auth) needs no further reflection. */
 	public RequestHandler() {
-		Map<HttpVerb, Boolean> asyncV = new HashMap<>();
-		Map<HttpVerb, Boolean> authV = new HashMap<>();
+		java.util.EnumSet<HttpVerb> asyncV = java.util.EnumSet.noneOf(HttpVerb.class);
+		java.util.EnumSet<HttpVerb> authV = java.util.EnumSet.noneOf(HttpVerb.class);
 		for (HttpVerb verb : HttpVerb.values()) {
-			authV.put(verb, isMethodAnnotated(verb, Authenticated.class));
-			asyncV.put(verb, isMethodAnnotated(verb, Asynchronous.class));
+			if (isMethodAnnotated(verb, Authenticated.class)) {
+				authV.add(verb);
+			}
+			if (isMethodAnnotated(verb, Asynchronous.class)) {
+				asyncV.add(verb);
+			}
 		}
-		asynchVerbs = Map.copyOf(asyncV);
-		authVerbs = Map.copyOf(authV);
+		asynchVerbs = asyncV;
+		authVerbs = authV;
+		headOverridden = isVerbOverridden(HttpVerb.HEAD);
 
 		// Detect which verbs the concrete handler actually implements (overrides), so the
 		// dispatcher can answer a known-but-unimplemented method with 405 + Allow (RFC 9110
@@ -113,15 +119,15 @@ public abstract class RequestHandler {
 	/** True if the verb's handler is marked {@code @Asynchronous} (so the dispatcher must let it
 	 *  finish the response itself). HEAD inherits GET's disposition. */
 	public boolean isMethodAsynchronous(HttpVerb verb) {
-		HttpVerb effective = (verb == HttpVerb.HEAD) ? HttpVerb.GET : verb;
-		return asynchVerbs.get(effective);
+		if (verb == null) return false;
+		HttpVerb effective = (verb == HttpVerb.HEAD && !headOverridden) ? HttpVerb.GET : verb;
+		return asynchVerbs.contains(effective);
 	}
 
-	/** True if the verb's handler is marked {@code @Authenticated} (so the dispatcher must enforce
-	 *  {@link #getCurrentUser} != null). HEAD inherits GET's disposition. */
 	public boolean isMethodAuthenticated(HttpVerb verb) {
-		HttpVerb effective = (verb == HttpVerb.HEAD) ? HttpVerb.GET : verb;
-		return authVerbs.get(effective);
+		if (verb == null) return false;
+		HttpVerb effective = (verb == HttpVerb.HEAD && !headOverridden) ? HttpVerb.GET : verb;
+		return authVerbs.contains(effective);
 	}
 
 	/** Whether the adaptive dispatcher may offload this handler to a virtual thread when it measures as

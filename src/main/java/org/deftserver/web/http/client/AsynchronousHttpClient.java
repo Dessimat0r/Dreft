@@ -154,7 +154,10 @@ public class AsynchronousHttpClient {
 	 */
 	public void close() {
 		logger.debug("Closing http client connection...");
-		socket.close(); 
+		if (socket != null) {
+			socket.close();
+			socket = null;
+		}
 	}
 	
 	/** Arms the per-operation (connect/read/write) timeout. */
@@ -170,8 +173,10 @@ public class AsynchronousHttpClient {
 	/** Cancels the current operation timeout. */
 	private void cancelTimeout() {
 		logger.debug("cancel timeout...");
-		timeout.cancel();
-		timeout = null;
+		if (timeout != null) {
+			timeout.cancel();
+			timeout = null;
+		}
 	}
 	
 	/** Timeout step: fails the response callback and closes the connection. */
@@ -224,8 +229,21 @@ public class AsynchronousHttpClient {
 	 * 
 	 */
 	private String makeRequestLineAndHeaders() {
-		return request.getVerb() + " " + request.getURL().getPath() + " " + HTTP_VERSION +
-				"Host: " + request.getURL().getHost() + "\r\n" +
+		String path = request.getURL().getPath();
+		if (path == null || path.isEmpty()) {
+			path = "/";
+		}
+		String query = request.getURL().getQuery();
+		if (query != null) {
+			path = path + "?" + query;
+		}
+		int port = request.getURL().getPort();
+		String host = request.getURL().getHost();
+		if (port != -1 && port != 80) {
+			host = host + ":" + port;
+		}
+		return request.getVerb() + " " + path + " " + HTTP_VERSION +
+				"Host: " + host + "\r\n" +
 				USER_AGENT_HEADER +
 				NEWLINE;
 	}
@@ -246,6 +264,10 @@ public class AsynchronousHttpClient {
 	private void onHeaders(String result) {
 		logger.debug("headers: {}", result);
 		cancelTimeout();
+		if (result.length() > 65536) {
+			failAndClose(new IOException("Response headers exceed maximum permitted size"));
+			return;
+		}
 		response = new Response(requestStarted);
 		int len = result.length();
 		int start = 0;
@@ -257,7 +279,12 @@ public class AsynchronousHttpClient {
 			response.setStatuLine(result.substring(start, end));
 			start = end + 2;
 		}
+		int headerLines = 0;
 		while (start < len) {
+			if (++headerLines > 100) {
+				failAndClose(new IOException("Too many response header lines"));
+				return;
+			}
 			end = result.indexOf("\r\n", start);
 			if (end == -1) {
 				end = len;
@@ -284,13 +311,24 @@ public class AsynchronousHttpClient {
 			}
 			start = end + 2;
 		}
+		int statusCode = parseStatusCode(response.getStatusLine());
+		if ("HEAD".equalsIgnoreCase(request.getVerb())
+				|| (statusCode >= 100 && statusCode < 200)
+				|| statusCode == 204
+				|| statusCode == 304) {
+			onBody("");
+			return;
+		}
 		logger.debug("cl-ahttpc");
+		String transferEncoding = response.getHeader("Transfer-Encoding");
 		String contentLength = response.getHeader("Content-Length");
 		startTimeout();
-		if (contentLength != null) {
-			// A malformed or oversized Content-Length must fail the request cleanly (via onFailure)
-			// rather than throw an uncaught NumberFormatException up the read-callback chain — which
-			// would silently drop the channel and leave the caller's callback never invoked.
+		if (transferEncoding != null && transferEncoding.toLowerCase(java.util.Locale.ROOT).contains("chunked")) {
+			socket.readUntil(
+					NEWLINE,
+					new NaiveAsyncResult() { public void onSuccess(String octet) { onChunkOctet(octet); } }
+			);
+		} else if (contentLength != null) {
 			final int bodyLength;
 			try {
 				bodyLength = Integer.parseInt(contentLength.trim());
@@ -301,7 +339,6 @@ public class AsynchronousHttpClient {
 				failAndClose(new IOException("Invalid Content-Length in response: " + contentLength));
 				return;
 			}
-			// Bound the declared body: a hostile server must not OOM us with a giant Content-Length.
 			if (bodyLength > MAX_RESPONSE_BODY_SIZE) {
 				failAndClose(new IOException("Response body exceeds maximum permitted size: " + bodyLength));
 				return;
@@ -310,11 +347,24 @@ public class AsynchronousHttpClient {
 					bodyLength,
 					new NaiveAsyncResult() { public void onSuccess(String body) { onBody(body); } }
 			);
-		} else {  // Transfer-Encoding: chunked
+		} else {
 			socket.readUntil(
-					NEWLINE, 	/* chunk delimiter*/
+					NEWLINE,
 					new NaiveAsyncResult() { public void onSuccess(String octet) { onChunkOctet(octet); } }
 			);
+		}
+	}
+
+	private static int parseStatusCode(String statusLine) {
+		if (statusLine == null) return -1;
+		int sp1 = statusLine.indexOf(' ');
+		if (sp1 < 0) return -1;
+		int sp2 = statusLine.indexOf(' ', sp1 + 1);
+		String codeStr = (sp2 < 0) ? statusLine.substring(sp1 + 1) : statusLine.substring(sp1 + 1, sp2);
+		try {
+			return Integer.parseInt(codeStr.trim());
+		} catch (NumberFormatException e) {
+			return -1;
 		}
 	}
 				
@@ -343,22 +393,20 @@ public class AsynchronousHttpClient {
 			} catch (Exception e) {
 				// fall through to the null-scheme rejection below
 			}
-			if (scheme == null
-					|| !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) {
-				close();
-				AsyncResult<Response> cb = responseCallback;
-				responseCallback = nopAsyncResult;
-				cb.onFailure(new IOException("Refusing redirect to non-http(s) scheme: " + newUrl));
+			if (scheme == null || !scheme.equalsIgnoreCase("http")) {
+				failAndClose(new IOException("Unsupported redirect scheme: " + newUrl));
 				return;
 			}
-			// RFC 9110 §15.4.4: a 303 See Other redirect changes the method to GET regardless of the
-			// original; 307/308 preserve it, and historically 301/302 are also followed with GET by most
-			// agents for non-GET/HEAD. Switch to GET for 303 specifically (the spec-mandated case).
 			HttpVerb redirectVerb = isSeeOther(response.getStatusLine())
 				? HttpVerb.GET : HttpVerb.valueOf(request.getVerb());
-			request = new Request(newUrl, redirectVerb, true, request.getMaxRedirects() - 1);
+			try {
+				request = new Request(newUrl, redirectVerb, true, request.getMaxRedirects() - 1);
+			} catch (Exception e) {
+				failAndClose(e);
+				return;
+			}
 			logger.debug("Following redirect, new url: {}, redirects left: {}", newUrl, request.getMaxRedirects());
-			if (socket != null) socket.close();
+			close();
 			doFetch(responseCallback, requestStarted);
 		} else {
 			close();

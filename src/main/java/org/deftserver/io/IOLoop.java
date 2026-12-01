@@ -456,15 +456,23 @@ public class IOLoop implements IOLoopMXBean {
 		return loopThread;
 	}
 
-	/** Shuts the loop down: closes every registered channel, stops the loop, and unregisters the
-	 *  JMX beans (loop/timeout/callback) to avoid classloader/memory leaks. */
+	public boolean isLoopThread() {
+		return Thread.currentThread() == loopThread;
+	}
+
+	public void closeChannelWithHandler(SelectableChannel channel) {
+		IOHandler handler = handlers.remove(channel);
+		closeAndNotify(handler, channel);
+	}
+
 	public void dispose() {
-		java.util.List<SelectableChannel> channels = new java.util.ArrayList<>(handlers.keySet());
-		for (SelectableChannel channel : channels) {
-			Closeables.closeQuietly(this, channel);
-		}
 		stop();
-		try { if (selector != null) selector.close(); } catch (java.io.IOException e) { /* ignore */ }
+		java.util.List<Map.Entry<SelectableChannel, IOHandler>> entries = new java.util.ArrayList<>(handlers.entrySet());
+		handlers.clear();
+		for (Map.Entry<SelectableChannel, IOHandler> entry : entries) {
+			closeAndNotify(entry.getValue(), entry.getKey());
+		}
+		try { if (selector != null) selector.close(); } catch (java.io.IOException e) { }
 		MXBeanUtil.unregisterMXBean(this, "IOLoop");
 		if (tm instanceof JMXDebuggableTimeoutManager) {
 			MXBeanUtil.unregisterMXBean(tm, "TimeoutManager");

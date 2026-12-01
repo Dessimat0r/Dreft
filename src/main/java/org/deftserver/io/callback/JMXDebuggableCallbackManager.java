@@ -31,18 +31,11 @@ public class JMXDebuggableCallbackManager implements CallbackManager, CallbackMa
 	public void addCallback(AsyncCallback callback) {
 		synchronized (lock) {
 			inbox.add(callback);
+			size.incrementAndGet();
 		}
-		size.incrementAndGet();
 		logger.debug("Callback added");
 	}
 
-	/**
-	 * Runs the callbacks queued as of entry (a bounded snapshot, so callbacks added by callbacks run
-	 * on the next pass rather than spinning here). Each is crash-isolated so a bad one can't abort the
-	 * batch or kill the loop.
-	 *
-	 * @return true if more callbacks remain queued (the loop should poll again promptly).
-	 */
 	@Override
 	public boolean execute() {
 		if (size.get() == 0) {
@@ -52,27 +45,25 @@ public class JMXDebuggableCallbackManager implements CallbackManager, CallbackMa
 			java.util.List<AsyncCallback> temp = inbox;
 			inbox = outbox;
 			outbox = temp;
+			size.addAndGet(-outbox.size());
 		}
-		int batchSize = outbox.size();
-		for (int i = 0; i < batchSize; i++) {
-			AsyncCallback cb = outbox.get(i);
-			size.decrementAndGet();
-			try {
-				cb.onCallback();
-			} catch (RuntimeException | StackOverflowError | LinkageError e) {
-				// A bad callback must not abort the rest of this batch nor escape into the I/O
-				// loop's selector loop (where an Error would be re-thrown and kill the loop
-				// thread). RuntimeException and the per-task-recoverable Errors (deep recursion /
-				// class-loading surfacing inside finish(), SSL re-entry, WS writes) are contained
-				// here; OutOfMemoryError and other hard JVM errors still propagate. (Cf. P29.)
-				logger.error("{} in scheduled callback — skipping and continuing",
-					e.getClass().getSimpleName(), e);
+		try {
+			int batchSize = outbox.size();
+			for (int i = 0; i < batchSize; i++) {
+				AsyncCallback cb = outbox.get(i);
+				try {
+					cb.onCallback();
+				} catch (RuntimeException | StackOverflowError | LinkageError e) {
+					logger.error("{} in scheduled callback — skipping and continuing",
+						e.getClass().getSimpleName(), e);
+				}
+				if (logger.isDebugEnabled()) {
+					logger.debug("Callback executed");
+				}
 			}
-			if (logger.isDebugEnabled()) {
-				logger.debug("Callback executed");
-			}
+		} finally {
+			outbox.clear();
 		}
-		outbox.clear();
 		return size.get() > 0;
 	}
 	

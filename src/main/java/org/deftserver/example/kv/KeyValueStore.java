@@ -43,50 +43,38 @@ public class KeyValueStore extends Thread {
 		try (ServerSocket server = serverSocket) {
 			boolean served = false;
 			while (!served) {
-				logger.debug("KeyValueStore waiting for clients...");	
-				Socket clientSocket = server.accept();
-				logger.debug("KeyValueStore client connected...");
-				BufferedWriter os = new BufferedWriter(new OutputStreamWriter(clientSocket.getOutputStream()));
-				BufferedReader is = new BufferedReader(new InputStreamReader(clientSocket.getInputStream()));
-				String input = is.readLine();
-				logger.debug("KeyValueStore received input: {}", input);
-				if (input == null) {
-					closeQuietly(is, os, clientSocket);
-					continue;
+				logger.debug("KeyValueStore waiting for clients...");
+				try (Socket clientSocket = server.accept();
+					 BufferedWriter os = new BufferedWriter(new OutputStreamWriter(clientSocket.getOutputStream()));
+					 BufferedReader is = new BufferedReader(new InputStreamReader(clientSocket.getInputStream()))) {
+					logger.debug("KeyValueStore client connected...");
+					String input = is.readLine();
+					logger.debug("KeyValueStore received input: {}", input);
+					if (input == null) {
+						continue;
+					}
+					if (input.split("\\s+").length == 2) {
+						input = input.split("\\s+")[1];
+					}
+					int sleep = 250;
+					logger.debug("KeyValueStore server sleeps " + sleep + "ms...");
+					try {
+						Thread.sleep(sleep);
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+					}
+					logger.debug("KeyValueStore woke up...");
+					String value = dict.get(input) + "\r\n";
+					os.write(value, 0, value.length());
+					logger.debug("KeyValueStore echoed back: " + value);
+					os.flush();
+					served = true;
 				}
-				if (input.split("\\s+").length == 2) {
-					input = input.split("\\s+")[1];	// "GET deft" => "deft"
-				}
-				int sleep = 250;
-				logger.debug("KeyValueStore server sleeps " + sleep + "ms..." );
-				try {
-					Thread.sleep(sleep);
-				} catch (InterruptedException e) {
-					e.printStackTrace();
-				}
-				logger.debug("KeyValueStore woke up...");
-				String value = dict.get(input) + "\r\n";
-				os.write(value, 0, value.length());
-				logger.debug("KeyValueStore echoed back: " + value);
-				os.flush();
-				served = true;
-				closeQuietly(is, os, clientSocket);
 			}
-		} catch (IOException e) { e.printStackTrace(); }
-		logger.debug("Closing KeyValueStore");
-	}
-
-	/** Closes the client streams and socket, ignoring errors. */
-	private void closeQuietly(BufferedReader is, BufferedWriter os, Socket clientSocket) {
-		try {
-			if (is != null)
-				is.close();
-			if (os != null)
-				os.close();
-			if (clientSocket != null)
-				clientSocket.close();
+		} catch (IOException e) {
+			logger.error("KeyValueStore error", e);
 		}
-		catch (IOException ignore) {}
+		logger.debug("Closing KeyValueStore");
 	}
 
 	/** Binds the server socket on an ephemeral port. */

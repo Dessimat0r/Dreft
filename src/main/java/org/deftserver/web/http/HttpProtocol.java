@@ -15,8 +15,6 @@ import java.nio.channels.SocketChannel;
 import java.util.HashMap;
 import java.util.Map;
 
-import java.util.concurrent.ConcurrentHashMap;
-
 import org.deftserver.io.IOHandler;
 import org.deftserver.io.IOLoop;
 import org.deftserver.io.buffer.DynamicByteBuffer;
@@ -54,24 +52,17 @@ public class HttpProtocol implements IOHandler {
 		FileStreamState fileStream;
 		java.net.InetAddress ip;
 		long pendingFrameBytes;
+		java.util.ArrayDeque<ByteBuffer> pendingFrameWrites;
+		ByteBuffer pendingResponsePrefix;
+		boolean unixSocket;
+		boolean addressesInitialized;
+		java.net.InetAddress remoteHost;
+		int remotePort;
+		java.net.InetAddress serverHost;
+		int serverPort;
 	}
 
-	private final Map<SocketChannel, ChannelState> connectionStates = new ConcurrentHashMap<>();
-
-	// Per-channel FIFO of small "must-flush-now" control buffers (WebSocket frames, the 100-Continue
-	// interim response) whose socket write did not fully drain. The remainder is flushed on OP_WRITE and a
-	// peer that never drains is reaped by the idle write timeout — so a slow/non-reading peer can NEVER
-	// freeze the I/O-loop thread (which the bounded-but-blocking writeBlocking did, parking the loop for up
-	// to RESPONSE_WRITE_TIMEOUT_MS). Buffers are stored already SSL-wrapped (and copied, since the SSL wrap
-	// buffer is reused). Touched only on the I/O-loop thread.
-	private final Map<SocketChannel, java.util.ArrayDeque<ByteBuffer>> pendingFrameWrites = new ConcurrentHashMap<>();
-
-	// Per-channel unwritten HEADER remainder when a plaintext response's header write went partial (the
-	// socket send buffer filled mid-header). Stored as a ByteBuffer positioned at the remainder — drained
-	// BEFORE the body on the next write — so the body is NEVER shifted to prepend it (O(1) vs the old
-	// O(body) DynamicByteBuffer.prepend, which arraycopy'd the whole body right). Plaintext-only: the TLS
-	// path consumes all header plaintext during wrap, so it never leaves a remainder. Loop-thread only.
-	private final Map<SocketChannel, ByteBuffer> pendingResponsePrefix = new ConcurrentHashMap<>();
+	private final Map<SocketChannel, ChannelState> connectionStates = new HashMap<>();
 
 	private ChannelState getState(SelectableChannel channel) {
 		if (channel == null) return null;
@@ -98,7 +89,10 @@ public class HttpProtocol implements IOHandler {
 			!state.closeAfterWrite &&
 			state.keepAliveRequestCount == 0 &&
 			state.fileStream == null &&
-			state.ip == null) {
+			state.ip == null &&
+			state.pendingFrameWrites == null &&
+			state.pendingResponsePrefix == null &&
+			!state.addressesInitialized) {
 			connectionStates.remove(channel);
 		}
 	}
@@ -177,17 +171,6 @@ public class HttpProtocol implements IOHandler {
 		getOrNewState(channel).http2Connection = conn;
 	}
 
-	private org.deftserver.web.http.http2.Http2Connection removeHttp2Connection(SelectableChannel channel) {
-		ChannelState state = getState(channel);
-		if (state != null) {
-			org.deftserver.web.http.http2.Http2Connection old = state.http2Connection;
-			state.http2Connection = null;
-			cleanIfEmpty(channel, state);
-			return old;
-		}
-		return null;
-	}
-
 	private WebSocketHandler getWebsocketHandler(SelectableChannel channel) {
 		ChannelState state = getState(channel);
 		return state == null ? null : state.websocketHandler;
@@ -195,17 +178,6 @@ public class HttpProtocol implements IOHandler {
 
 	private void putWebsocketHandler(SelectableChannel channel, WebSocketHandler h) {
 		getOrNewState(channel).websocketHandler = h;
-	}
-
-	private WebSocketHandler removeWebsocketHandler(SelectableChannel channel) {
-		ChannelState state = getState(channel);
-		if (state != null) {
-			WebSocketHandler old = state.websocketHandler;
-			state.websocketHandler = null;
-			cleanIfEmpty(channel, state);
-			return old;
-		}
-		return null;
 	}
 
 	private boolean hasWebsocketHandler(SelectableChannel channel) {
@@ -220,17 +192,6 @@ public class HttpProtocol implements IOHandler {
 
 	private void putWebsocketConnection(SelectableChannel channel, WebSocketConnection conn) {
 		getOrNewState(channel).websocketConnection = conn;
-	}
-
-	private WebSocketConnection removeWebsocketConnection(SelectableChannel channel) {
-		ChannelState state = getState(channel);
-		if (state != null) {
-			WebSocketConnection old = state.websocketConnection;
-			state.websocketConnection = null;
-			cleanIfEmpty(channel, state);
-			return old;
-		}
-		return null;
 	}
 
 	private java.io.ByteArrayOutputStream getWebsocketFragment(SelectableChannel channel) {
@@ -253,11 +214,6 @@ public class HttpProtocol implements IOHandler {
 		return null;
 	}
 
-	private Boolean getWebsocketTextMessage(SelectableChannel channel) {
-		ChannelState state = getState(channel);
-		return state == null ? null : state.websocketTextMessage;
-	}
-
 	private void putWebsocketTextMessage(SelectableChannel channel, Boolean b) {
 		getOrNewState(channel).websocketTextMessage = b;
 	}
@@ -273,11 +229,6 @@ public class HttpProtocol implements IOHandler {
 		return null;
 	}
 
-	private Timeout getHeaderReadTimeout(SelectableChannel channel) {
-		ChannelState state = getState(channel);
-		return state == null ? null : state.headerReadTimeout;
-	}
-
 	private void putHeaderReadTimeout(SelectableChannel channel, Timeout t) {
 		getOrNewState(channel).headerReadTimeout = t;
 	}
@@ -291,11 +242,6 @@ public class HttpProtocol implements IOHandler {
 			return old;
 		}
 		return null;
-	}
-
-	private Timeout getBodyReadTimeout(SelectableChannel channel) {
-		ChannelState state = getState(channel);
-		return state == null ? null : state.bodyReadTimeout;
 	}
 
 	private void putBodyReadTimeout(SelectableChannel channel, Timeout t) {
@@ -316,11 +262,6 @@ public class HttpProtocol implements IOHandler {
 	private boolean hasBodyReadTimeout(SelectableChannel channel) {
 		ChannelState state = getState(channel);
 		return state != null && state.bodyReadTimeout != null;
-	}
-
-	private Timeout getProcessingTimeout(SelectableChannel channel) {
-		ChannelState state = getState(channel);
-		return state == null ? null : state.processingTimeout;
 	}
 
 	private void putProcessingTimeout(SelectableChannel channel, Timeout t) {
@@ -358,11 +299,6 @@ public class HttpProtocol implements IOHandler {
 		return null;
 	}
 
-	private boolean hasWriteTimeout(SelectableChannel channel) {
-		ChannelState state = getState(channel);
-		return state != null && state.writeTimeout != null;
-	}
-
 	private boolean isCloseAfterWrite(SelectableChannel channel) {
 		ChannelState state = getState(channel);
 		return state != null && state.closeAfterWrite;
@@ -388,22 +324,10 @@ public class HttpProtocol implements IOHandler {
 		return state == null ? 0 : state.keepAliveRequestCount;
 	}
 
-	private void putKeepAliveRequestCount(SelectableChannel channel, int count) {
-		getOrNewState(channel).keepAliveRequestCount = count;
-	}
-
 	private int incrementKeepAliveRequestCount(SelectableChannel channel) {
 		ChannelState state = getOrNewState(channel);
 		state.keepAliveRequestCount++;
 		return state.keepAliveRequestCount;
-	}
-
-	private void removeKeepAliveRequestCount(SelectableChannel channel) {
-		ChannelState state = getState(channel);
-		if (state != null) {
-			state.keepAliveRequestCount = 0;
-			cleanIfEmpty(channel, state);
-		}
 	}
 
 	private FileStreamState getFileStream(SelectableChannel channel) {
@@ -426,27 +350,12 @@ public class HttpProtocol implements IOHandler {
 		return null;
 	}
 
-	private java.net.InetAddress getChannelIp(SelectableChannel channel) {
-		ChannelState state = getState(channel);
-		return state == null ? null : state.ip;
-	}
-
 	private void putChannelIp(SelectableChannel channel, java.net.InetAddress ip) {
 		getOrNewState(channel).ip = ip;
 	}
 
-	private java.net.InetAddress removeChannelIp(SelectableChannel channel) {
-		ChannelState state = getState(channel);
-		if (state != null) {
-			java.net.InetAddress old = state.ip;
-			state.ip = null;
-			cleanIfEmpty(channel, state);
-			return old;
-		}
-		return null;
-	}
-
 	private ByteBuffer sslReadScratch;
+	private ByteBuffer plainReadScratch;
 
 	private javax.net.ssl.SSLContext sslContext;
 
@@ -554,9 +463,8 @@ public class HttpProtocol implements IOHandler {
 	 *  nothing leaks. */
 	public void closeChannel(SocketChannel channel) {
 		if (channel != null) {
-			pendingFrameWrites.remove(channel); // drop any undrained control-write buffers
-			pendingResponsePrefix.remove(channel); // drop any undrained header remainder
 			ChannelState state = connectionStates.remove(channel);
+			boolean removed = activeChannels.remove(channel);
 			if (state != null) {
 				if (state.websocketHandler != null) {
 					try {
@@ -572,14 +480,12 @@ public class HttpProtocol implements IOHandler {
 				if (state.fileStream != null) {
 					try { state.fileStream.raf.close(); } catch (IOException ignore) { }
 				}
-				if (activeChannels.remove(channel)) {
-					if (maxConnectionsPerIp > 0 && state.ip != null) {
-						int count = ipConnectionCounts.getOrDefault(state.ip, 0);
-						if (count <= 1) {
-							ipConnectionCounts.remove(state.ip);
-						} else {
-							ipConnectionCounts.put(state.ip, count - 1);
-						}
+				if (removed && maxConnectionsPerIp > 0 && state.ip != null) {
+					int count = ipConnectionCounts.getOrDefault(state.ip, 0);
+					if (count <= 1) {
+						ipConnectionCounts.remove(state.ip);
+					} else {
+						ipConnectionCounts.put(state.ip, count - 1);
 					}
 				}
 			}
@@ -681,7 +587,8 @@ public class HttpProtocol implements IOHandler {
 					return;
 				}
 			}
-			if (maxConnectionsPerIp > 0 && !isUnixSocket(clientChannel)) {
+			boolean unixSocket = isUnixSocket(clientChannel);
+			if (maxConnectionsPerIp > 0 && !unixSocket) {
 				java.net.InetAddress ip = clientChannel.socket().getInetAddress();
 				if (ip != null) {
 					int sameIp = ipConnectionCounts.getOrDefault(ip, 0);
@@ -702,15 +609,27 @@ public class HttpProtocol implements IOHandler {
 				clientChannel.setOption(StandardSocketOptions.TCP_NODELAY, Boolean.TRUE);
 			}
 			ByteBuffer initialReadBuf = ByteBuffer.allocate(READ_BUFFER_SIZE);
-			putReadBuffer(clientChannel, initialReadBuf);
+			ChannelState state = getOrNewState(clientChannel);
+			state.readBuffer = initialReadBuf;
+			state.unixSocket = unixSocket;
+			if (unixSocket) {
+				java.net.InetAddress loopback = java.net.InetAddress.getLoopbackAddress();
+				state.remoteHost = loopback;
+				state.remotePort = 0;
+				state.serverHost = loopback;
+				state.serverPort = 0;
+			} else {
+				state.remoteHost = clientChannel.socket().getInetAddress();
+				state.remotePort = clientChannel.socket().getPort();
+				state.serverHost = clientChannel.socket().getLocalAddress();
+				state.serverPort = clientChannel.socket().getLocalPort();
+			}
+			state.addressesInitialized = true;
 			ioLoop.addHandler(clientChannel, this, SelectionKey.OP_READ, initialReadBuf);
 			activeChannels.add(clientChannel);
-			if (maxConnectionsPerIp > 0 && !isUnixSocket(clientChannel)) {
-				java.net.InetAddress ip = clientChannel.socket().getInetAddress();
-				if (ip != null) {
-					putChannelIp(clientChannel, ip);
-					ipConnectionCounts.put(ip, ipConnectionCounts.getOrDefault(ip, 0) + 1);
-				}
+			if (maxConnectionsPerIp > 0 && !unixSocket && state.remoteHost != null) {
+				state.ip = state.remoteHost;
+				ipConnectionCounts.put(state.remoteHost, ipConnectionCounts.getOrDefault(state.remoteHost, 0) + 1);
 			}
 			
 			// Anti-DoS Header Timeout
@@ -957,16 +876,21 @@ public class HttpProtocol implements IOHandler {
 			// dropped by the I/O loop. Reuse the (not-yet-flushed) response to avoid any
 			// possibility of double-sending headers.
 			logger.error("Unexpected exception while routing/dispatching request — sending 500", e);
-			try {
-				response.setStatusCode(500);
-				response.setHeader("Connection", "close");
-				response.setHeader("Content-Type", "text/plain; charset=utf-8");
-				response.setHeader("X-Content-Type-Options", "nosniff");
-				response.write("Internal Server Error");
-				response.finish();
-			} catch (Exception suppressed) {
-				logger.debug("Failed to send 500 after routing/dispatch failure", suppressed);
+			if (response.hasFlushedHeaders()) {
 				closeChannel(clientChannel);
+			} else {
+				try {
+					response.resetForError();
+					response.setStatusCode(500);
+					response.setHeader("Connection", "close");
+					response.setHeader("Content-Type", "text/plain; charset=utf-8");
+					response.setHeader("X-Content-Type-Options", "nosniff");
+					response.write("Internal Server Error");
+					response.finish();
+				} catch (Exception suppressed) {
+					logger.debug("Failed to send 500 after routing/dispatch failure", suppressed);
+					closeChannel(clientChannel);
+				}
 			}
 		}
 	}
@@ -1261,38 +1185,40 @@ public class HttpProtocol implements IOHandler {
 	public static volatile long TEST_PREFIX_STASH_COUNT = 0;
 
 	void setPendingResponsePrefix(SocketChannel channel, ByteBuffer headerRemainder) {
-		pendingResponsePrefix.put(channel, headerRemainder);
+		getOrNewState(channel).pendingResponsePrefix = headerRemainder;
 		TEST_PREFIX_STASH_COUNT++;
 	}
 
 	/** True if an unwritten header remainder is still queued ahead of this channel's response body — the
 	 *  response is NOT complete until this drains (used by finish()'s completion check). */
 	public boolean hasPendingResponsePrefix(SocketChannel channel) {
-		ByteBuffer p = pendingResponsePrefix.get(channel);
-		return p != null && p.hasRemaining();
+		ChannelState state = getState(channel);
+		return state != null && state.pendingResponsePrefix != null && state.pendingResponsePrefix.hasRemaining();
 	}
 
 	/** Drains a pending header remainder (if any); returns true once it is fully written (or none was
 	 *  pending), false if the socket filled again and it must resume on the next OP_WRITE. */
 	private boolean drainPendingResponsePrefix(SocketChannel channel) throws IOException {
-		ByteBuffer prefix = pendingResponsePrefix.get(channel);
+		ChannelState state = getState(channel);
+		ByteBuffer prefix = state == null ? null : state.pendingResponsePrefix;
 		if (prefix == null) {
 			return true;
 		}
 		while (prefix.hasRemaining()) {
 			int n = write(channel, prefix);
 			if (n <= 0) {
-				return false; // socket send buffer full again — resume on the next OP_WRITE
+				return false;
 			}
 		}
-		pendingResponsePrefix.remove(channel);
+		state.pendingResponsePrefix = null;
+		cleanIfEmpty(channel, state);
 		return true;
 	}
 
 	/** True if a previously deferred control-write (WebSocket frame / 100-Continue) is still draining. */
 	public boolean hasPendingFrameWrite(SocketChannel channel) {
-		java.util.ArrayDeque<ByteBuffer> q = pendingFrameWrites.get(channel);
-		return q != null && !q.isEmpty();
+		ChannelState state = getState(channel);
+		return state != null && state.pendingFrameWrites != null && !state.pendingFrameWrites.isEmpty();
 	}
 
 	/**
@@ -1323,8 +1249,8 @@ public class HttpProtocol implements IOHandler {
 	}
 
 	private void enqueueOrWriteFrame(SocketChannel channel, ByteBuffer toSend, boolean owned) throws IOException {
-		java.util.ArrayDeque<ByteBuffer> q = pendingFrameWrites.get(channel);
 		ChannelState state = getOrNewState(channel);
+		java.util.ArrayDeque<ByteBuffer> q = state.pendingFrameWrites;
 		if (q != null && !q.isEmpty()) {
 			int add = toSend.remaining();
 			if (state.pendingFrameBytes + add > MAX_WS_FRAME_PAYLOAD) {
@@ -1345,7 +1271,7 @@ public class HttpProtocol implements IOHandler {
 			}
 			if (q == null) {
 				q = new java.util.ArrayDeque<>();
-				pendingFrameWrites.put(channel, q);
+				state.pendingFrameWrites = q;
 			}
 			q.addLast(owned ? toSend : copyRemaining(toSend));
 			state.pendingFrameBytes += rem;
@@ -1365,17 +1291,17 @@ public class HttpProtocol implements IOHandler {
 	/** Drains queued control-write buffers on OP_WRITE; returns true once the queue is empty. The caller
 	 *  resumes OP_READ / closes the channel as appropriate. */
 	private boolean drainPendingFrameWrites(SocketChannel channel) throws IOException {
-		java.util.ArrayDeque<ByteBuffer> q = pendingFrameWrites.get(channel);
+		ChannelState state = getState(channel);
+		java.util.ArrayDeque<ByteBuffer> q = state == null ? null : state.pendingFrameWrites;
 		if (q == null) {
 			return true;
 		}
-		ChannelState state = getState(channel);
 		while (!q.isEmpty()) {
 			ByteBuffer head = q.peekFirst();
 			int before = head.remaining();
 			channel.write(head);
 			int drained = before - head.remaining();
-			if (state != null && drained > 0) {
+			if (drained > 0) {
 				state.pendingFrameBytes = Math.max(0L, state.pendingFrameBytes - drained);
 			}
 			if (head.hasRemaining()) {
@@ -1383,10 +1309,9 @@ public class HttpProtocol implements IOHandler {
 			}
 			q.removeFirst();
 		}
-		pendingFrameWrites.remove(channel);
-		if (state != null) {
-			state.pendingFrameBytes = 0;
-		}
+		state.pendingFrameWrites = null;
+		state.pendingFrameBytes = 0;
+		cleanIfEmpty(channel, state);
 		return true;
 	}
 
@@ -2051,19 +1976,29 @@ public class HttpProtocol implements IOHandler {
 			}
 		}
 		if (request == null) return null;
-		//set extra request info
-		if (isUnixSocket(clientChannel)) {
-			request.setRemoteHost(java.net.InetAddress.getLoopbackAddress());
-			request.setRemotePort(0);
-			request.setServerHost(java.net.InetAddress.getLoopbackAddress());
-			request.setServerPort(0);
-		} else {
-			request.setRemoteHost(clientChannel.socket().getInetAddress());
-			request.setRemotePort(clientChannel.socket().getPort());
-			request.setServerHost(clientChannel.socket().getLocalAddress());
-			request.setServerPort(clientChannel.socket().getLocalPort());
+		if (!(request instanceof MalFormedHttpRequest)) {
+			ChannelState state = getState(clientChannel);
+			if (state != null && state.addressesInitialized) {
+				request.setRemoteHost(state.remoteHost);
+				request.setRemotePort(state.remotePort);
+				request.setServerHost(state.serverHost);
+				request.setServerPort(state.serverPort);
+				request.setSecure(state.sslSessionHandler != null);
+			} else {
+				if (isUnixSocket(clientChannel)) {
+					request.setRemoteHost(java.net.InetAddress.getLoopbackAddress());
+					request.setRemotePort(0);
+					request.setServerHost(java.net.InetAddress.getLoopbackAddress());
+					request.setServerPort(0);
+				} else {
+					request.setRemoteHost(clientChannel.socket().getInetAddress());
+					request.setRemotePort(clientChannel.socket().getPort());
+					request.setServerHost(clientChannel.socket().getLocalAddress());
+					request.setServerPort(clientChannel.socket().getLocalPort());
+				}
+				request.setSecure(getSslSessionHandler(clientChannel) != null);
+			}
 		}
-		request.setSecure(getSslSessionHandler(clientChannel) != null);
 		return request;
 	}
 	
@@ -2410,28 +2345,27 @@ public class HttpProtocol implements IOHandler {
 			encrypted.flip();
 			return sslHandler.unwrap(encrypted);
 		} else {
-			ByteBuffer buf = ByteBuffer.allocate(65536);
-			int read = clientChannel.read(buf);
+			if (plainReadScratch == null) {
+				plainReadScratch = ByteBuffer.allocate(65536);
+			}
+			plainReadScratch.clear();
+			int read = clientChannel.read(plainReadScratch);
 			if (read == -1) {
 				return null;
 			}
-			buf.flip();
-			return buf;
+			plainReadScratch.flip();
+			return plainReadScratch;
 		}
 	}
 
 	private static boolean isUnixSocket(SocketChannel channel) {
-		String className = channel.getClass().getName();
-		if (className.contains("UnixDomainSocketChannel")) {
-			return true;
-		}
 		try {
 			java.net.SocketAddress local = channel.getLocalAddress();
-			if (local != null && local.getClass().getName().contains("UnixDomainSocketAddress")) {
+			if (local instanceof java.net.UnixDomainSocketAddress) {
 				return true;
 			}
 			java.net.SocketAddress remote = channel.getRemoteAddress();
-			if (remote != null && remote.getClass().getName().contains("UnixDomainSocketAddress")) {
+			if (remote instanceof java.net.UnixDomainSocketAddress) {
 				return true;
 			}
 		} catch (Exception e) {}
@@ -2447,9 +2381,11 @@ public class HttpProtocol implements IOHandler {
 		}
 		ipConnectionCounts.clear();
 		for (SocketChannel ch : activeChannels) {
-			if (!isUnixSocket(ch)) {
+			ChannelState state = getState(ch);
+			boolean unix = (state != null && state.addressesInitialized) ? state.unixSocket : isUnixSocket(ch);
+			if (!unix) {
 				try {
-					java.net.InetAddress ip = ch.socket().getInetAddress();
+					java.net.InetAddress ip = (state != null && state.addressesInitialized) ? state.remoteHost : ch.socket().getInetAddress();
 					if (ip != null) {
 						putChannelIp(ch, ip);
 						ipConnectionCounts.put(ip, ipConnectionCounts.getOrDefault(ip, 0) + 1);

@@ -38,11 +38,30 @@ public class KeyValueStoreExample {
 		@Asynchronous
 		public void get(HttpRequest request, final HttpResponse response) throws IOException {
 			KeyValueStoreClient client = new KeyValueStoreClient(KeyValueStore.HOST, port);
-			client.connect();
-			client.get("deft", new AsyncResult<String>() {
-				@Override public void onFailure(Throwable caught) { /* ignore */}
-				@Override public void onSuccess(String result) { 
-					response.write(result).finish();
+			client.connect(new AsyncResult<Boolean>() {
+				@Override
+				public void onFailure(Throwable caught) {
+					client.close();
+					response.setStatusCode(502);
+					response.write("Bad Gateway").finish();
+				}
+
+				@Override
+				public void onSuccess(Boolean connected) {
+					client.get("deft", new AsyncResult<String>() {
+						@Override
+						public void onFailure(Throwable caught) {
+							client.close();
+							response.setStatusCode(502);
+							response.write("Bad Gateway").finish();
+						}
+
+						@Override
+						public void onSuccess(String result) {
+							client.close();
+							response.write(result).finish();
+						}
+					});
 				}
 			});
 		}
@@ -59,7 +78,7 @@ public class KeyValueStoreExample {
 			server.listen(PORT);
 			IOLoop.INSTANCE.start();
 		} catch (IOException e) {
-			e.printStackTrace();
+			logger.error("Failed to start KeyValueStoreExample", e);
 		}
 	}
 

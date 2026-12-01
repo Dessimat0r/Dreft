@@ -23,16 +23,9 @@ public class Application {
 	 */
 	private final Map<String, RequestHandler> absoluteHandlers;
 
-	/**
-	 * Group capturing RequestHandlers
-	 * e.g. "/persons/([0-9]+)", "/persons/(\\d{1,3})"  
-	 */
-	private final Map<String, RequestHandler> capturingHandlers;
-	
-	/**
-	 * A mapping between group capturing RequestHandlers and their corresponding pattern ( e.g. "([0-9]+)" )
-	 */
-	private final Map<RequestHandler, Pattern> patterns;
+	private record CapturingRoute(Pattern pattern, RequestHandler handler) {}
+
+	private final Map<String, java.util.List<CapturingRoute>> capturingHandlers;
 	
 	/**
 	 * The directory where static content (files) will be served from.
@@ -53,24 +46,27 @@ public class Application {
 	 *  pre-compiling those patterns. */
 	public Application(Map<String, RequestHandler> handlers) {
 		Map<String, RequestHandler> builder = new HashMap<>();
-		Map<String, RequestHandler> capturingBuilder = new HashMap<>();
-		Map<RequestHandler, Pattern> patternsBuilder = new HashMap<>();
+		Map<String, java.util.List<CapturingRoute>> capturingBuilder = new HashMap<>();
 
-		for (String path : handlers.keySet()) {
+		for (Map.Entry<String, RequestHandler> entry : handlers.entrySet()) {
+			String path = entry.getKey();
+			RequestHandler rh = entry.getValue();
 			int index = path.lastIndexOf("/");
-			String group = path.substring(index+1, path.length());
+			String group = path.substring(index + 1);
 			if (containsCapturingGroup(group)) {
-				// path ends with capturing group, e.g path == "/person/([0-9]+)"
-				capturingBuilder.put(path.substring(0, index+1), handlers.get(path));
-				patternsBuilder.put(handlers.get(path), Pattern.compile(group));
+				String prefix = path.substring(0, index + 1);
+				capturingBuilder.computeIfAbsent(prefix, k -> new java.util.ArrayList<>())
+					.add(new CapturingRoute(Pattern.compile(group), rh));
 			} else {
-				// "normal" path, e.g. path == "/"
-				builder.put(path, handlers.get(path));
+				builder.put(path, rh);
 			}
 		}
+		Map<String, java.util.List<CapturingRoute>> frozenCapturing = new HashMap<>(capturingBuilder.size());
+		for (Map.Entry<String, java.util.List<CapturingRoute>> e : capturingBuilder.entrySet()) {
+			frozenCapturing.put(e.getKey(), java.util.List.copyOf(e.getValue()));
+		}
 		absoluteHandlers = Map.copyOf(builder);
-		capturingHandlers = Map.copyOf(capturingBuilder);
-		patterns = Map.copyOf(patternsBuilder);
+		capturingHandlers = Map.copyOf(frozenCapturing);
 	}
 
 	/**
@@ -152,57 +148,19 @@ public class Application {
 		return containsGroup;
 	}
 
-	private static final ThreadLocal<Map<Pattern, java.util.regex.Matcher>> threadLocalMatchers =
-		ThreadLocal.withInitial(java.util.HashMap::new);
-
-	/** Resolves a path against the capturing-group handlers: matches the path's final segment against
-	 *  the regex registered for its prefix. Returns the handler on a full match, else null. */
-	private static class SubCharSequence implements CharSequence {
-		private final String str;
-		private final int start;
-		private final int end;
-
-		SubCharSequence(String str, int start, int end) {
-			this.str = str;
-			this.start = start;
-			this.end = end;
-		}
-
-		@Override
-		public int length() {
-			return end - start;
-		}
-
-		@Override
-		public char charAt(int index) {
-			return str.charAt(start + index);
-		}
-
-		@Override
-		public CharSequence subSequence(int start, int end) {
-			return new SubCharSequence(str, this.start + start, this.start + end);
-		}
-
-		@Override
-		public String toString() {
-			return str.substring(start, end);
-		}
-	}
-
 	private RequestHandler getCapturingHandler(String path) {
+		if (capturingHandlers.isEmpty()) {
+			return null;
+		}
 		int index = path.lastIndexOf("/");
 		if (index != -1) {
-			for (Map.Entry<String, RequestHandler> entry : capturingHandlers.entrySet()) {
-				String key = entry.getKey();
-				if (key.length() == index + 1 && path.regionMatches(0, key, 0, key.length())) {
-					RequestHandler handler = entry.getValue();
-					Pattern regex = patterns.get(handler);
-					if (regex != null) {
-						java.util.regex.Matcher m = threadLocalMatchers.get().computeIfAbsent(regex, r -> r.matcher(""));
-						SubCharSequence group = new SubCharSequence(path, index + 1, path.length());
-						if (m.reset(group).matches()) {
-							return handler;
-						}
+			String prefix = path.substring(0, index + 1);
+			java.util.List<CapturingRoute> routes = capturingHandlers.get(prefix);
+			if (routes != null) {
+				CharSequence group = java.nio.CharBuffer.wrap(path, index + 1, path.length());
+				for (CapturingRoute route : routes) {
+					if (route.pattern().matcher(group).matches()) {
+						return route.handler();
 					}
 				}
 			}

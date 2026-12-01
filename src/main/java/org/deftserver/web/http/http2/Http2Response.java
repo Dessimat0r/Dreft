@@ -30,7 +30,22 @@ public class Http2Response extends HttpResponse {
 	private static final org.slf4j.Logger logger = org.slf4j.LoggerFactory.getLogger(Http2Response.class);
 
 	private void runOnLoop(org.deftserver.web.AsyncCallback action) {
-		getProtocol().getIOLoop().addCallback(action);
+		org.deftserver.io.IOLoop ioLoop = getProtocol().getIOLoop();
+		if (ioLoop.isLoopThread()) {
+			action.onCallback();
+		} else {
+			ioLoop.addCallback(action);
+		}
+	}
+
+	@Override
+	protected void resetForError() {
+		runOnLoop(() -> {
+			buffer.reset();
+			headers.clear();
+			cookies = java.util.Collections.emptyList();
+			contentLength = -1;
+		});
 	}
 
 	@Override

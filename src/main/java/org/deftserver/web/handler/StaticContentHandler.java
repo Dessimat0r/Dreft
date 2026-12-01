@@ -42,9 +42,9 @@ public class StaticContentHandler extends RequestHandler {
 
 	private final static StaticContentHandler instance = new StaticContentHandler();
 
-	private String staticContentDir;
-	private java.nio.file.Path staticContentRoot;
-	private java.nio.file.Path cacheDir;
+	private volatile String staticContentDir;
+	private volatile java.nio.file.Path staticContentRoot;
+	private volatile java.nio.file.Path cacheDir;
 
 	private static final Object[] COMPRESS_LOCKS = new Object[256];
 	static {
@@ -66,27 +66,15 @@ public class StaticContentHandler extends RequestHandler {
 		long streamLength
 	) {}
 
-	private static class FolderConfig {
-		final long lastCheck;
-		final long configLastModified;
-		final boolean exists;
-		final boolean enabled;
-		final java.util.List<String> includePatterns;
-		final java.util.List<String> excludePatterns;
-		final java.util.List<String> algorithms;
-
-		FolderConfig(long lastCheck, long configLastModified, boolean exists, boolean enabled,
-					 java.util.List<String> includePatterns, java.util.List<String> excludePatterns,
-					 java.util.List<String> algorithms) {
-			this.lastCheck = lastCheck;
-			this.configLastModified = configLastModified;
-			this.exists = exists;
-			this.enabled = enabled;
-			this.includePatterns = includePatterns;
-			this.excludePatterns = excludePatterns;
-			this.algorithms = algorithms;
-		}
-	}
+	private record FolderConfig(
+		long lastCheck,
+		long configLastModified,
+		boolean exists,
+		boolean enabled,
+		java.util.List<java.util.regex.Pattern> includePatterns,
+		java.util.List<java.util.regex.Pattern> excludePatterns,
+		java.util.List<String> algorithms
+	) {}
 
 	private final static java.util.concurrent.ConcurrentHashMap<String, FolderConfig> configCache = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -94,22 +82,14 @@ public class StaticContentHandler extends RequestHandler {
 	private static final String ETAG_SUFFIX_ZSTD = "-zstd";
 	private static final String ETAG_SUFFIX_GZIP = "-gzip";
 
-	private static class FileMetadata {
-		final long lastModified;
-		final String lastModifiedStr;
-		final String etag;
-		final String mimeType;
-		final long length;
-		final long lastChecked;
-		FileMetadata(long lastModified, String lastModifiedStr, String etag, String mimeType, long length, long lastChecked) {
-			this.lastModified = lastModified;
-			this.lastModifiedStr = lastModifiedStr;
-			this.etag = etag;
-			this.mimeType = mimeType;
-			this.length = length;
-			this.lastChecked = lastChecked;
-		}
-	}
+	private record FileMetadata(
+		long lastModified,
+		String lastModifiedStr,
+		String etag,
+		String mimeType,
+		long length,
+		long lastChecked
+	) {}
 
 	private final static java.util.concurrent.ConcurrentHashMap<String, FileMetadata> metadataCache = new java.util.concurrent.ConcurrentHashMap<>();
 	private final static java.util.concurrent.ConcurrentHashMap<String, SafePathEntry> pathSafetyCache = new java.util.concurrent.ConcurrentHashMap<>();
@@ -262,10 +242,14 @@ public class StaticContentHandler extends RequestHandler {
 	}
 
 	private FolderConfig getFolderConfig(File folder) {
+		if (folder == null) {
+			return new FolderConfig(System.currentTimeMillis(), 0L, false, true,
+				java.util.List.of(), java.util.List.of(), java.util.Arrays.asList("br", "zstd", "gzip"));
+		}
 		String path = folder.getAbsolutePath();
 		FolderConfig cached = configCache.get(path);
 		long now = System.currentTimeMillis();
-		if (cached != null && now - cached.lastCheck < 2000) {
+		if (cached != null && now - cached.lastCheck() < 2000) {
 			return cached;
 		}
 
@@ -273,16 +257,16 @@ public class StaticContentHandler extends RequestHandler {
 		boolean exists = configFile.exists();
 		long lastMod = exists ? configFile.lastModified() : 0L;
 
-		if (cached != null && cached.exists == exists && cached.configLastModified == lastMod) {
-			FolderConfig updated = new FolderConfig(now, lastMod, exists, cached.enabled,
-				cached.includePatterns, cached.excludePatterns, cached.algorithms);
+		if (cached != null && cached.exists() == exists && cached.configLastModified() == lastMod) {
+			FolderConfig updated = new FolderConfig(now, lastMod, exists, cached.enabled(),
+				cached.includePatterns(), cached.excludePatterns(), cached.algorithms());
 			configCache.put(path, updated);
 			return updated;
 		}
 
 		boolean enabled = true;
-		java.util.List<String> include = java.util.Collections.emptyList();
-		java.util.List<String> exclude = java.util.Collections.emptyList();
+		java.util.List<java.util.regex.Pattern> include = java.util.List.of();
+		java.util.List<java.util.regex.Pattern> exclude = java.util.List.of();
 		java.util.List<String> algos = java.util.Arrays.asList("br", "zstd", "gzip");
 
 		if (exists) {
@@ -295,11 +279,11 @@ public class StaticContentHandler extends RequestHandler {
 				}
 				String incStr = comp.get("include");
 				if (incStr != null) {
-					include = parseCommaList(incStr);
+					include = compileGlobList(incStr);
 				}
 				String excStr = comp.get("exclude");
 				if (excStr != null) {
-					exclude = parseCommaList(excStr);
+					exclude = compileGlobList(excStr);
 				}
 				String algStr = comp.get("algorithms");
 				if (algStr != null) {
@@ -313,20 +297,33 @@ public class StaticContentHandler extends RequestHandler {
 		return newConfig;
 	}
 
-	private static boolean matchPattern(String filename, String pattern) {
-		String fnLower = filename.toLowerCase(java.util.Locale.ROOT);
-		String patLower = pattern.toLowerCase(java.util.Locale.ROOT);
-		if (patLower.equals("*")) return true;
-		if (patLower.startsWith("*") && !patLower.substring(1).contains("*")) {
-			return fnLower.endsWith(patLower.substring(1));
+	private static java.util.List<java.util.regex.Pattern> compileGlobList(String val) {
+		java.util.List<String> globs = parseCommaList(val);
+		java.util.List<java.util.regex.Pattern> compiled = new java.util.ArrayList<>(globs.size());
+		for (String glob : globs) {
+			compiled.add(compileGlob(glob));
 		}
-		if (patLower.endsWith("*") && !patLower.substring(0, patLower.length() - 1).contains("*")) {
-			return fnLower.startsWith(patLower.substring(0, patLower.length() - 1));
+		return java.util.List.copyOf(compiled);
+	}
+
+	private static java.util.regex.Pattern compileGlob(String glob) {
+		String patLower = glob.toLowerCase(java.util.Locale.ROOT);
+		StringBuilder sb = new StringBuilder();
+		int litStart = 0;
+		for (int i = 0; i < patLower.length(); i++) {
+			char c = patLower.charAt(i);
+			if (c == '*' || c == '?') {
+				if (i > litStart) {
+					sb.append(java.util.regex.Pattern.quote(patLower.substring(litStart, i)));
+				}
+				sb.append(c == '*' ? ".*" : ".");
+				litStart = i + 1;
+			}
 		}
-		String regex = patLower.replace(".", "\\.")
-							  .replace("?", ".")
-							  .replace("*", ".*");
-		return fnLower.matches(regex);
+		if (litStart < patLower.length()) {
+			sb.append(java.util.regex.Pattern.quote(patLower.substring(litStart)));
+		}
+		return java.util.regex.Pattern.compile(sb.toString());
 	}
 
 	private static void compressFile(File src, File dest, String encoding) throws IOException {
@@ -618,14 +615,15 @@ public class StaticContentHandler extends RequestHandler {
 		String chosenEncoding = null;
 
 		if (acceptEncoding != null && cacheDir != null) {
-			File parentDir = file.getParentFile();
+			File parentDir = file.getAbsoluteFile().getParentFile();
 			FolderConfig config = getFolderConfig(parentDir);
-			if (config.enabled) {
+			if (config.enabled()) {
 				boolean matches = false;
 				String filename = file.getName();
-				if (!config.includePatterns.isEmpty()) {
-					for (String pat : config.includePatterns) {
-						if (matchPattern(filename, pat)) {
+				String fnLower = filename.toLowerCase(java.util.Locale.ROOT);
+				if (!config.includePatterns().isEmpty()) {
+					for (java.util.regex.Pattern pat : config.includePatterns()) {
+						if (pat.matcher(fnLower).matches()) {
 							matches = true;
 							break;
 						}
@@ -649,8 +647,8 @@ public class StaticContentHandler extends RequestHandler {
 				}
 
 				if (matches) {
-					for (String pat : config.excludePatterns) {
-						if (matchPattern(filename, pat)) {
+					for (java.util.regex.Pattern pat : config.excludePatterns()) {
+						if (pat.matcher(fnLower).matches()) {
 							matches = false;
 							break;
 						}
@@ -671,7 +669,7 @@ public class StaticContentHandler extends RequestHandler {
 						int endType = (firstSemi == -1 || firstSemi > endSegment) ? endSegment : firstSemi;
 						
 						String encoding = acceptEncoding.substring(idx, endType).trim().toLowerCase(java.util.Locale.ROOT);
-						if (!encoding.isEmpty() && config.algorithms.contains(encoding)) {
+						if (!encoding.isEmpty() && config.algorithms().contains(encoding)) {
 							double q = 1.0;
 							if (firstSemi != -1 && firstSemi < endSegment) {
 								int pIdx = firstSemi + 1;
@@ -761,9 +759,9 @@ public class StaticContentHandler extends RequestHandler {
 
 		String absPath = file.getAbsolutePath();
 		FileMetadata meta = metadataCache.get(absPath);
-		if (meta == null || now - meta.lastChecked >= 1500) {
+		if (meta == null || now - meta.lastChecked() >= 1500) {
 			long lastModified = file.lastModified();
-			if (meta == null || meta.lastModified != lastModified) {
+			if (meta == null || meta.lastModified() != lastModified) {
 				String lastModifiedStr = org.deftserver.util.DateUtil.formatToRFC1123((lastModified / 1000) * 1000);
 				String etagValue = org.deftserver.util.HttpUtil.getEtag(file);
 				String filename = file.getName();
@@ -792,17 +790,17 @@ public class StaticContentHandler extends RequestHandler {
 				}
 				metadataCache.put(absPath, meta);
 			} else {
-				meta = new FileMetadata(meta.lastModified, meta.lastModifiedStr, meta.etag, meta.mimeType, meta.length, now);
+				meta = new FileMetadata(meta.lastModified(), meta.lastModifiedStr(), meta.etag(), meta.mimeType(), meta.length(), now);
 				metadataCache.put(absPath, meta);
 			}
 		}
 
-		final long lastModifiedSec = (meta.lastModified / 1000) * 1000;
-		headers.put("Last-Modified", meta.lastModifiedStr);
+		final long lastModifiedSec = (meta.lastModified() / 1000) * 1000;
+		headers.put("Last-Modified", meta.lastModifiedStr());
 		headers.put("Cache-Control", "public");
 		headers.put("Accept-Ranges", "bytes");
 
-		String etag = meta.etag;
+		String etag = meta.etag();
 		if (!etag.isEmpty()) {
 			if (!baseEtagSuffix.isEmpty()) {
 				if (etag.endsWith("\"")) {
@@ -814,7 +812,7 @@ public class StaticContentHandler extends RequestHandler {
 			headers.put("ETag", etag);
 		}
 
-		String mimeType = meta.mimeType;
+		String mimeType = meta.mimeType();
 		if (mimeType == null) {
 			mimeType = "application/octet-stream";
 		}

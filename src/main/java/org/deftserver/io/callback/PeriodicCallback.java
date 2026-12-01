@@ -14,11 +14,7 @@ public class PeriodicCallback {
 	private final AsyncCallback cb;
 	private final long period;
 	private volatile boolean active = false;
-	// Bumped on every start()/cancel() so a stale scheduled run (queued by a previous start) can be
-	// recognised and dropped. Without this, start()→cancel()→start() would leave the first start's
-	// pending timeout alive; when it fires it would see active==true again and spawn a SECOND
-	// reschedule chain → the callback fires twice (or more) per period.
-	private volatile long generation = 0;
+	private final java.util.concurrent.atomic.AtomicLong generation = new java.util.concurrent.atomic.AtomicLong(0);
 
 	/** 
 	 * A periodic callback that will execute its callback once every period.
@@ -40,7 +36,16 @@ public class PeriodicCallback {
 	public void start() {
 		if (active) return;
 		active = true;
-		scheduleNext(++generation); // claim a fresh generation; supersedes any stale pending run
+		final long gen = generation.incrementAndGet();
+		if (ioLoop.getThread() == null || ioLoop.isLoopThread()) {
+			scheduleNext(gen);
+		} else {
+			ioLoop.addCallback(() -> {
+				if (active && gen == generation.get()) {
+					scheduleNext(gen);
+				}
+			});
+		}
 	}
 
 	private void scheduleNext(final long gen) {
@@ -53,22 +58,21 @@ public class PeriodicCallback {
 	}
 
 	private void run(long gen) {
-		// Only the most-recent generation may run — a timeout queued by a superseded start() (after a
-		// cancel()+start()) carries an older gen and is dropped here, so there's never more than one
-		// live reschedule chain.
-		if (active && gen == generation) {
+		if (active && gen == generation.get()) {
 			try {
 				cb.onCallback();
 			} catch (RuntimeException e) {
 				logger.error("PeriodicCallback callback threw — rescheduling anyway", e);
 			}
-			scheduleNext(gen);
+			if (active && gen == generation.get()) {
+				scheduleNext(gen);
+			}
 		}
 	}
 
 	public void cancel() {
 		this.active = false;
-		generation++; // invalidate any pending scheduled run so a later start() can't resurrect it
+		generation.incrementAndGet();
 	}
 
 }

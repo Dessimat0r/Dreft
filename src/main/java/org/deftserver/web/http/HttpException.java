@@ -26,7 +26,7 @@ public class HttpException extends RuntimeException {
 	public HttpException(int statusCode, String briefMsg, String longHTMLMessage) {
 		super(briefMsg);
 		this.statusCode = statusCode;
-		this.longHTMLMessage = longHTMLMessage;
+		this.longHTMLMessage = longHTMLMessage != null ? longHTMLMessage : "";
 	}
 
 	/** The HTTP status code to send for this failure. */
