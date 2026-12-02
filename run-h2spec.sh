@@ -27,16 +27,34 @@ echo "==> Building project + resolving classpath..."
 mvn -q test-compile dependency:build-classpath -Dmdep.outputFile=target/h2spec-cp.txt
 CP="target/test-classes:target/classes:$(cat target/h2spec-cp.txt)"
 
+if nc -z 127.0.0.1 "$PORT" 2>/dev/null; then
+	echo "error: port ${PORT} is already in use" >&2
+	exit 1
+fi
+
 echo "==> Launching H2SpecHarness on port ${PORT}..."
 java -cp "$CP" org.deftserver.web.H2SpecHarness "$PORT" &
 HARNESS_PID=$!
-trap 'kill "$HARNESS_PID" 2>/dev/null || true' EXIT
+trap 'kill "$HARNESS_PID" 2>/dev/null || true; wait "$HARNESS_PID" 2>/dev/null || true' EXIT
 
 # Wait (up to ~10s) for the port to accept connections.
+READY=0
 for _ in $(seq 1 50); do
-	if nc -z 127.0.0.1 "$PORT" 2>/dev/null; then break; fi
+	if ! kill -0 "$HARNESS_PID" 2>/dev/null; then
+		echo "error: H2SpecHarness exited prematurely" >&2
+		exit 1
+	fi
+	if nc -z 127.0.0.1 "$PORT" 2>/dev/null; then
+		READY=1
+		break
+	fi
 	sleep 0.2
 done
+
+if [ "$READY" -ne 1 ]; then
+	echo "error: H2SpecHarness did not become ready on port ${PORT}" >&2
+	exit 1
+fi
 
 echo "==> Running h2spec against 127.0.0.1:${PORT}..."
 set +e

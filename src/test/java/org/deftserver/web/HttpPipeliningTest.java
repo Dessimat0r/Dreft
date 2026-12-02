@@ -5,29 +5,19 @@ import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
-import java.io.FileInputStream;
-import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.nio.channels.ServerSocketChannel;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 
 import org.deftserver.web.handler.RequestHandler;
 import org.deftserver.web.HttpVerb;
@@ -40,17 +30,10 @@ public class HttpPipeliningTest {
 	private static HttpServer server;
 	private static int PORT;
 	private static SSLSocketFactory trustAllFactory;
-	private static SSLContext serverSslContext;
 
 	static {
 		try {
-			SSLContext clientCtx = SSLContext.getInstance("TLS");
-			clientCtx.init(null, new TrustManager[]{new X509TrustManager() {
-				public void checkClientTrusted(X509Certificate[] c, String a) {}
-				public void checkServerTrusted(X509Certificate[] c, String a) {}
-				public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-			}}, new SecureRandom());
-			trustAllFactory = clientCtx.getSocketFactory();
+			trustAllFactory = TestTlsSupport.createTrustAllClientSslContext().getSocketFactory();
 		} catch (Exception e) {
 			throw new RuntimeException(e);
 		}
@@ -92,27 +75,14 @@ public class HttpPipeliningTest {
 
 	@BeforeClass
 	public static void setUp() throws Exception {
-		try (ServerSocketChannel serverChannel = ServerSocketChannel.open()) {
-			serverChannel.bind(new InetSocketAddress(0));
-			PORT = serverChannel.socket().getLocalPort();
-		}
-
 		Map<String, RequestHandler> reqHandlers = new HashMap<>();
 		reqHandlers.put("/fast", new FastHandler());
 		reqHandlers.put("/echo", new EchoHandler());
 		reqHandlers.put("/slow-async", new SlowAsyncHandler());
 
-		KeyStore ks = KeyStore.getInstance("PKCS12");
-		try (FileInputStream fis = new FileInputStream("src/test/resources/keystore.p12")) {
-			ks.load(fis, "password".toCharArray());
-		}
-		KeyManagerFactory kmf = KeyManagerFactory.getInstance("SunX509");
-		kmf.init(ks, "password".toCharArray());
-		serverSslContext = SSLContext.getInstance("TLS");
-		serverSslContext.init(kmf.getKeyManagers(), null, null);
-
 		server = new HttpServer(new Application(reqHandlers));
-		server.bind(PORT);
+		server.bind(0);
+		PORT = server.getPort();
 		server.start(1);
 
 		TestServerSupport.awaitListening(PORT);
@@ -121,7 +91,6 @@ public class HttpPipeliningTest {
 	@AfterClass
 	public static void tearDown() throws Exception {
 		server.stop();
-		Thread.sleep(100);
 	}
 
 	private List<String> readResponses(InputStream in, int count) throws Exception {
@@ -235,17 +204,12 @@ public class HttpPipeliningTest {
 
 	@Test
 	public void testTlsPipelining() throws Exception {
-		int sslPort;
-		try (ServerSocketChannel sslServerChannel = ServerSocketChannel.open()) {
-			sslServerChannel.bind(new InetSocketAddress(0));
-			sslPort = sslServerChannel.socket().getLocalPort();
-		}
-		
 		HttpServer sslServer = new HttpServer(new Application(Map.of("/fast", new FastHandler())));
-		sslServer.enableSSL(serverSslContext);
-		sslServer.bind(sslPort);
+		sslServer.enableSSL(TestTlsSupport.createServerSslContext());
+		sslServer.bind(0);
+		int sslPort = sslServer.getPort();
 		sslServer.start(1);
-		TestServerSupport.awaitListening(sslPort);
+		TestServerSupport.awaitTlsListening(sslPort, TestTlsSupport.createTrustAllClientSslContext());
 
 		try (SSLSocket sslSocket = (SSLSocket) trustAllFactory.createSocket("localhost", sslPort)) {
 			sslSocket.startHandshake();

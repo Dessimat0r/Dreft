@@ -16,11 +16,13 @@
 	</dependencySets>
 	<fileSets>
 		<fileSet>
+			<directory>${project.basedir}</directory>
 			<includes>
-				<include>${project.basedir}/README.md</include>
-				<include>${project.basedir}/LICENSE.txt</include>
-				<include>${project.basedir}/NOTICE.txt</include>
-				<include>${project.basedir}/NEWS.txt</include>
+				<include>README.md</include>
+				<include>LICENSE.txt</include>
+				<include>NOTICE.txt</include>
+				<include>CHANGES.txt</include>
+				<include>NEWS.txt</include>
 			</includes>
 		</fileSet>
 	</fileSets>

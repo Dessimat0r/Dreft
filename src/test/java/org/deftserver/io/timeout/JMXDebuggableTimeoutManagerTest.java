@@ -65,26 +65,21 @@ public class JMXDebuggableTimeoutManagerTest {
 	public void addTimeoutDuringTimeoutExecution() throws InterruptedException {
 		final long now = System.currentTimeMillis();
 		addRecursiveTimeout(now);
-		addRecursiveTimeout(now+10);
-		addRecursiveTimeout(now+20);
-		
+		addRecursiveTimeout(now + 10);
+		addRecursiveTimeout(now + 20);
+
 		assertEquals(3, tm.getNumberOfTimeouts());
 		assertEquals(0, tm.getNumberOfKeepAliveTimeouts());
 
-		Thread.sleep(50);
-		long ms = tm.execute();
+		long ms = tm.execute(now + 50);
 		assertTrue(ms != Long.MAX_VALUE);
-		
+
 		assertEquals(3, tm.getNumberOfTimeouts());
 		assertEquals(0, tm.getNumberOfKeepAliveTimeouts());
-		
-		Thread.sleep(50);
-		tm.execute();
-		Thread.sleep(50);
-		tm.execute();
-		Thread.sleep(50);
-		tm.execute();
-		
+
+		tm.execute(now + 105);
+		tm.execute(now + 150);
+
 		assertEquals(0, tm.getNumberOfTimeouts());
 		assertEquals(0, tm.getNumberOfKeepAliveTimeouts());
 	}
@@ -106,9 +101,9 @@ public class JMXDebuggableTimeoutManagerTest {
 
 	private void addRecursiveTimeout(final long timeout) {
 		final Timeout t = new Timeout(timeout, new AsyncCallback() {
-			@Override public void onCallback() { addNopTimeout(System.currentTimeMillis() + 100); }
+			@Override public void onCallback() { addNopTimeout(timeout + 100); }
 		});
-		tm.addTimeout(t);	
+		tm.addTimeout(t);
 	}
 	
 	@Test

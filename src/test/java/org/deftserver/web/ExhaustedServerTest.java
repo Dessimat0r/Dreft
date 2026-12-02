@@ -4,7 +4,6 @@ import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -53,14 +52,14 @@ public class ExhaustedServerTest {
 
 	@BeforeClass
 	public static void setUp() throws Exception {
-		try (ServerSocket probe = new ServerSocket(0)) { PORT = probe.getLocalPort(); }
 		Map<String, RequestHandler> h = new HashMap<>();
 		h.put("/ok", new OkHandler());
 		h.put("/post", new OkHandler());
 		h.put("/ws", new EchoWs());
 		server = new HttpServer(new Application(h));
 		server.setMaxConnections(MAX_CONN);
-		server.bind(PORT);
+		server.bind(0);
+		PORT = server.getPort();
 		server.start(1);
 		TestServerSupport.awaitListening(PORT);
 	}

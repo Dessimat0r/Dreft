@@ -7,6 +7,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.deftserver.web.AsyncCallback;
 import org.junit.Test;
@@ -56,46 +57,49 @@ public class JMXDebuggableCallbackManagerTest {
 	public void concurrencyTest() {
 		final int nThreads = 25;
 		final int n = 20 * 1000;
-		final int[] exceptionThrown = {0};
+		final AtomicInteger exceptionThrown = new AtomicInteger(0);
 		Runnable ioLoopTask = new Runnable() {
-			
-			public void run() { 
+
+			public void run() {
 				try {
-					cm.execute(); 
+					cm.execute();
 				} catch (Exception e) {
-					exceptionThrown[0] = 1;
+					exceptionThrown.set(1);
 				}
 			}
-			
+
 		};
 
 		ScheduledExecutorService ioLoop = Executors.newSingleThreadScheduledExecutor();
-		ioLoop.scheduleAtFixedRate(ioLoopTask, 0, 1, TimeUnit.MILLISECONDS);
-
-		final CountDownLatch latch = new CountDownLatch(n);
 		ScheduledExecutorService workerThreads = Executors.newScheduledThreadPool(nThreads);
-		Runnable work = new Runnable() { 
+		try {
+			ioLoop.scheduleAtFixedRate(ioLoopTask, 0, 1, TimeUnit.MILLISECONDS);
 
-			public void run() { 
-				cm.addCallback(AsyncCallback.nopCb); 
-				latch.countDown();
+			final CountDownLatch latch = new CountDownLatch(n);
+			Runnable work = new Runnable() {
+
+				public void run() {
+					cm.addCallback(AsyncCallback.nopCb);
+					latch.countDown();
+				}
+
+			};
+
+			for (int i = 0; i < 25; i++) {
+				workerThreads.scheduleWithFixedDelay(work, 0, 1, TimeUnit.MILLISECONDS);
 			}
 
-		};
-
-		for (int i = 0; i < 25; i++) {
-			workerThreads.scheduleWithFixedDelay(work, 0, 1, TimeUnit.MILLISECONDS);
+			try {
+				latch.await(10, TimeUnit.SECONDS);
+			} catch (InterruptedException e) {
+				assertTrue(false);
+			}
+			assertEquals(0, latch.getCount());
+			assertEquals(0, exceptionThrown.get());
+		} finally {
+			ioLoop.shutdownNow();
+			workerThreads.shutdownNow();
 		}
-
-		try {
-			latch.await(10, TimeUnit.SECONDS);
-		} catch (InterruptedException e) {
-			assertTrue(false);
-		}
-		assertEquals(0, latch.getCount());
-		assertEquals(0, exceptionThrown[0]);
-		ioLoop.shutdownNow();
-		workerThreads.shutdownNow();
 	}
 
 	@Test

@@ -4,6 +4,15 @@ Dreft is a hardened, HTTP/1.1-compliance-focused fork of Deft. The entries below
 this section are the upstream Deft changelog (ending at 0.4.0); the fork's full
 history is in git and the feature set is documented in README.md. Recent highlights:
 
+0.9.0
+ * Pure-Java compression: migrated Zstd support from zstd-jni to zstjd and re-enabled
+   Brotli support via brotjli 0.2.0.
+ * Build & dependencies: updated Logback and Maven plugins, removed unused javax.activation
+   and Sonatype repository configuration.
+ * Security, correctness, and concurrency hardening (P0/P1/P2): fixed TLS/HTTP/2/WebSocket
+   protocol races, parser/timeout bounds, single-path channel cleanup, CORS/cookie/header
+   validation, off-loop marshalling, and resource lifecycle leaks.
+
 0.8.2
  * HTTP/2 negotiation completed: ALPN ("h2" over TLS, RFC 7301) — the TLS server now advertises
    {h2, http/1.1}, so browsers and the JDK HttpClient negotiate HTTP/2 over HTTPS with clean

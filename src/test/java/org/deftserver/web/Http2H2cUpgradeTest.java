@@ -64,15 +64,16 @@ public class Http2H2cUpgradeTest {
 
 	@Test
 	public void jdkClientNegotiatesHttp2ViaH2cUpgrade() throws Exception {
-		HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2).build();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/"))
-			.GET()
-			.build();
-		HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-		assertEquals("the h2c upgrade must land on HTTP/2", HttpClient.Version.HTTP_2, response.version());
-		assertEquals(200, response.statusCode());
-		assertEquals("Hello h2c World!", response.body());
+		try (HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_2).build()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/"))
+				.GET()
+				.build();
+			HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+			assertEquals("the h2c upgrade must land on HTTP/2", HttpClient.Version.HTTP_2, response.version());
+			assertEquals(200, response.statusCode());
+			assertEquals("Hello h2c World!", response.body());
+		}
 	}
 
 	@Test

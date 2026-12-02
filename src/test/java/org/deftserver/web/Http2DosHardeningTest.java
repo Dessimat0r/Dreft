@@ -49,18 +49,9 @@ public class Http2DosHardeningTest {
 		server = new HttpServer(application);
 		server.bind(0);
 		PORT = server.getPort();
+		server.start(1);
 
-		Thread.ofPlatform()
-			.name("HTTP2-DOS-I/O-Loop")
-			.start(() -> {
-				try {
-					server.start(1);
-				} catch (IOException e) {
-					e.printStackTrace();
-				}
-			});
-
-		TestServerSupport.awaitListening(PORT); // poll until ready instead of a fixed 1s sleep
+		TestServerSupport.awaitListening(PORT);
 	}
 
 	@AfterClass
@@ -68,7 +59,6 @@ public class Http2DosHardeningTest {
 		if (server != null) {
 			server.stop();
 		}
-		Thread.sleep(500);
 	}
 
 	private static Http2Frame readFrame(InputStream in) throws IOException {

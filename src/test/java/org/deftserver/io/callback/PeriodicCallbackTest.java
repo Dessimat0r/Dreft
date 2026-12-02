@@ -32,16 +32,19 @@ public class PeriodicCallbackTest {
 
 		final java.util.concurrent.ConcurrentLinkedQueue<Long> fireTimes = new java.util.concurrent.ConcurrentLinkedQueue<>();
 		final long period = 20; // ms
-		ioLoop.addCallback(() -> {
-			PeriodicCallback pc = new PeriodicCallback(ioLoop, () -> fireTimes.add(System.nanoTime()), period);
-			pc.start();
-			pc.cancel();
-			pc.start();
-		});
+		try {
+			ioLoop.addCallback(() -> {
+				PeriodicCallback pc = new PeriodicCallback(ioLoop, () -> fireTimes.add(System.nanoTime()), period);
+				pc.start();
+				pc.cancel();
+				pc.start();
+			});
 
-		Thread.sleep(500);
-		ioLoop.stop();
-		loopThread.join(1000);
+			Thread.sleep(500);
+		} finally {
+			ioLoop.addCallback(ioLoop::dispose);
+			loopThread.join(2000);
+		}
 
 		Long[] ts = fireTimes.toArray(new Long[0]); // appended in fire order by the single loop thread
 		assertTrue("callback should have fired at least twice in 500 ms, got " + ts.length, ts.length >= 2);
@@ -63,16 +66,17 @@ public class PeriodicCallbackTest {
 		} catch (java.io.IOException e) {
 			throw new AssertionError(e);
 		}
-		// start the IOLoop from a new thread so we dont block this test.
-		Thread.ofPlatform().start(() -> ioLoop.start());
-		
+		Thread loopThread = Thread.ofPlatform().daemon(true).start(ioLoop::start);
+
 		final CountDownLatch latch = new CountDownLatch(10);
-		long period = 10; // 10ms (=> ~100times / s)
-		ioLoop.addCallback(() -> new PeriodicCallback(ioLoop, latch::countDown, period).start());
-		
-		latch.await(1, TimeUnit.SECONDS);
-		ioLoop.stop();
-		// TODO wait?
+		long period = 10;
+		try {
+			ioLoop.addCallback(() -> new PeriodicCallback(ioLoop, latch::countDown, period).start());
+			latch.await(1, TimeUnit.SECONDS);
+		} finally {
+			ioLoop.addCallback(ioLoop::dispose);
+			loopThread.join(2000);
+		}
 		assertEquals(0, latch.getCount());
 	}
 	

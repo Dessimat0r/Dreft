@@ -6,7 +6,6 @@ import static org.junit.Assert.assertTrue;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -59,13 +58,13 @@ public class CrossProtocolTest {
 
 	@BeforeClass
 	public static void setUp() throws Exception {
-		try (ServerSocket probe = new ServerSocket(0)) { PORT = probe.getLocalPort(); }
 		Map<String, RequestHandler> handlers = new HashMap<>();
 		handlers.put("/ok", new HelloHandler());
 		handlers.put("/echo", new HelloHandler());
 		handlers.put("/ws", new EchoWs());
 		server = new HttpServer(new Application(handlers));
-		server.bind(PORT);
+		server.bind(0);
+		PORT = server.getPort();
 		server.start(1);
 		TestServerSupport.awaitListening(PORT);
 	}
@@ -281,12 +280,12 @@ public class CrossProtocolTest {
 
 	@Test
 	public void httpAndWebSocketMixedAcrossMultipleReactors() throws Exception {
-		int mrPort;
-		try (ServerSocket probe = new ServerSocket(0)) { mrPort = probe.getLocalPort(); }
 		Map<String, RequestHandler> h = new HashMap<>();
 		h.put("/ok", new HelloHandler()); h.put("/echo", new HelloHandler()); h.put("/ws", new EchoWs());
 		HttpServer mr = new HttpServer(new Application(h));
-		mr.bind(mrPort); mr.start(4);
+		mr.bind(0);
+		int mrPort = mr.getPort();
+		mr.start(4);
 		try {
 			TestServerSupport.awaitListening(mrPort);
 			crossStorm(mrPort, 48, 2500);

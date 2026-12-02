@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import org.deftserver.web.handler.RequestHandler;
@@ -76,16 +77,13 @@ public class Http2ComplianceTest {
 		server = new HttpServer(new Application(handlers));
 		server.bind(0);
 		PORT = server.getPort();
-		Thread.ofPlatform().name("H2-Compliance-Loop").start(() -> {
-			try { server.start(1); } catch (IOException e) { e.printStackTrace(); }
-		});
+		server.start(1);
 		TestServerSupport.awaitListening(PORT);
 	}
 
 	@AfterClass
 	public static void tearDown() throws Exception {
 		if (server != null) server.stop();
-		Thread.sleep(300);
 	}
 
 	// ---- frame I/O helpers ----
@@ -588,7 +586,7 @@ public class Http2ComplianceTest {
 				switch (f.name) {
 					case "content-length": declared = Long.parseLong(f.value); break;
 					case "content-encoding": encoding = f.value; break;
-					case "vary": if (f.value.toLowerCase().contains("accept-encoding")) varyAE = true; break;
+					case "vary": if (f.value.toLowerCase(Locale.ROOT).contains("accept-encoding")) varyAE = true; break;
 				}
 			}
 			if (acceptEncoding != null) {

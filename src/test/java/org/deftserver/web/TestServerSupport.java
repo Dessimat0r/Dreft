@@ -3,6 +3,8 @@ package org.deftserver.web;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
 
 /**
  * Shared test helpers for the socket-based integration tests.
@@ -49,5 +51,29 @@ public final class TestServerSupport {
 			}
 		}
 		throw new IllegalStateException("Server did not start accepting on port " + port + " within " + timeoutMs + " ms");
+	}
+
+	public static void awaitTlsListening(int port, SSLContext clientContext) {
+		awaitTlsListening(port, clientContext, DEFAULT_TIMEOUT_MS);
+	}
+
+	public static void awaitTlsListening(int port, SSLContext clientContext, long timeoutMs) {
+		long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
+		while (System.nanoTime() < deadline) {
+			try (SSLSocket probe = (SSLSocket) clientContext.getSocketFactory().createSocket()) {
+				probe.connect(new InetSocketAddress("127.0.0.1", port), 200);
+				probe.setSoTimeout(500);
+				probe.startHandshake();
+				return;
+			} catch (IOException notYet) {
+				try {
+					Thread.sleep(10);
+				} catch (InterruptedException interrupted) {
+					Thread.currentThread().interrupt();
+					throw new IllegalStateException("Interrupted while waiting for TLS server on port " + port, interrupted);
+				}
+			}
+		}
+		throw new IllegalStateException("TLS server did not start accepting handshakes on port " + port + " within " + timeoutMs + " ms");
 	}
 }

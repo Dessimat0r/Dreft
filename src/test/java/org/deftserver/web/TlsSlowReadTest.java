@@ -2,21 +2,14 @@ package org.deftserver.web;
 
 import static org.junit.Assert.assertTrue;
 
-import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.security.KeyStore;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
 import java.util.HashMap;
 import java.util.Map;
 
-import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 
 import org.deftserver.web.handler.RequestHandler;
 import org.deftserver.web.http.HttpRequest;
@@ -59,30 +52,16 @@ public class TlsSlowReadTest {
 			@Override public void get(HttpRequest q, HttpResponse r) { r.write("ok"); }
 		});
 
-		KeyStore ks = KeyStore.getInstance("PKCS12");
-		try (FileInputStream fis = new FileInputStream("src/test/resources/keystore.p12")) {
-			ks.load(fis, "password".toCharArray());
-		}
-		KeyManagerFactory kmf = KeyManagerFactory.getInstance("SunX509");
-		kmf.init(ks, "password".toCharArray());
-		SSLContext serverCtx = SSLContext.getInstance("TLS");
-		serverCtx.init(kmf.getKeyManagers(), null, null);
+		SSLContext serverCtx = TestTlsSupport.createServerSslContext();
 
 		server = new HttpServer(new Application(h));
 		server.enableSSL(serverCtx);
 		server.bind(0);
 		PORT = server.getPort();
-		Thread.ofPlatform().name("TlsSlowRead-IOLoop").start(() -> {
-			try { server.start(1); } catch (Exception e) { e.printStackTrace(); }
-		});
-		Thread.sleep(1000);
+		server.start(1);
 
-		SSLContext clientCtx = SSLContext.getInstance("TLS");
-		clientCtx.init(null, new TrustManager[]{new X509TrustManager() {
-			public void checkClientTrusted(X509Certificate[] c, String a) { }
-			public void checkServerTrusted(X509Certificate[] c, String a) { }
-			public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-		}}, new SecureRandom());
+		SSLContext clientCtx = TestTlsSupport.createTrustAllClientSslContext();
+		TestServerSupport.awaitTlsListening(PORT, clientCtx);
 		trustAllFactory = clientCtx.getSocketFactory();
 	}
 

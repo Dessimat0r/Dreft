@@ -6,7 +6,6 @@ import static org.junit.Assert.assertTrue;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -48,11 +47,11 @@ public class WebSocketFuzzTest {
 
 	@BeforeClass
 	public static void setUp() throws Exception {
-		try (ServerSocket probe = new ServerSocket(0)) { PORT = probe.getLocalPort(); }
 		Map<String, RequestHandler> h = new HashMap<>();
 		h.put("/ws", new EchoWs());
 		server = new HttpServer(new Application(h));
-		server.bind(PORT);
+		server.bind(0);
+		PORT = server.getPort();
 		server.start(1);
 		TestServerSupport.awaitListening(PORT);
 	}

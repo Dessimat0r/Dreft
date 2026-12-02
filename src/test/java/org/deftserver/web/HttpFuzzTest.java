@@ -5,7 +5,6 @@ import static org.junit.Assert.assertTrue;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -49,14 +48,12 @@ public class HttpFuzzTest {
 
 	@BeforeClass
 	public static void setUp() throws Exception {
-		try (ServerSocket probe = new ServerSocket(0)) {
-			PORT = probe.getLocalPort();
-		}
 		Map<String, RequestHandler> handlers = new HashMap<>();
 		handlers.put("/", new OkHandler());
 		handlers.put("/post", new OkHandler());
 		server = new HttpServer(new Application(handlers));
-		server.bind(PORT);
+		server.bind(0);
+		PORT = server.getPort();
 		server.start(1); // dedicated IOLoop on its own thread — isolated from IOLoop.INSTANCE
 		TestServerSupport.awaitListening(PORT);
 	}

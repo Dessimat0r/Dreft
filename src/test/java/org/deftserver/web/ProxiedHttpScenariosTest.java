@@ -7,7 +7,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -56,9 +55,6 @@ public class ProxiedHttpScenariosTest {
 
 	@BeforeClass
 	public static void setUp() throws Exception {
-		try (ServerSocket probe = new ServerSocket(0)) {
-			PORT = probe.getLocalPort();
-		}
 		Map<String, RequestHandler> handlers = new HashMap<>();
 		handlers.put("/ok", new RequestHandler() {
 			@Override public void get(HttpRequest q, HttpResponse r) { r.write("ok"); }
@@ -76,7 +72,8 @@ public class ProxiedHttpScenariosTest {
 			}
 		});
 		server = new HttpServer(new Application(handlers));
-		server.bind(PORT);
+		server.bind(0);
+		PORT = server.getPort();
 		server.start(1);
 		TestServerSupport.awaitListening(PORT);
 	}

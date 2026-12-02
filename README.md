@@ -27,7 +27,7 @@
 - **Conditional requests** — `If-None-Match` / `If-Match` (quoted ETags, weak comparison), `If-Modified-Since`
 - **Range requests** — `Range: bytes=...` on static files, `206 Partial Content`, suffix ranges
 - **Content negotiation** — `Accept`, `Accept-Encoding`, `Accept-Language`, `Accept-Charset` parsing with quality values (`q=0.0` rejection)
-- **Response compression** — **gzip** (JDK built-in), **Brotli** (brotjli), **Zstd** (zstd-jni)
+- **Response compression** — **gzip** (JDK built-in), **Brotli** (brotjli), **Zstd** (zstjd)
 - **Inbound decompression** — a request body sent with `Content-Encoding: gzip`/`zstd` is decompressed (off the I/O loop) before the handler sees it, with the decompressed size bounded to the 16 MiB body cap (`413` on a decompression bomb)
 - **Vary header management** — `Vary: Origin` on CORS, `Vary: Accept-Encoding` on gzip, merge-aware `addVary()`
 - **Connection management** — keep-alive (HTTP/1.1 default), `Connection: close` enforcement, max keep-alive requests cap
@@ -131,7 +131,7 @@ Request lifecycle:
 
 ```bash
 mvn compile                    # build
-mvn test                       # full suite (363 tests, JUnit 4)
+mvn test                       # full suite (424 tests, JUnit 4)
 mvn test -Dtest=FooTest        # one test class
 mvn test -Dtest=FooTest#bar    # one test method
 
@@ -142,11 +142,11 @@ mvn exec:java -Dexec.mainClass="org.deftserver.example.DeftServerExample"
 examples/form-stuff/run.sh
 ```
 
-Dependencies: JUnit 4 (test), Logback, Apache HttpClient (test), `javax.activation`, `zstd-jni`, `brotjli`.
+Dependencies: JUnit 4 (test), Logback, `zstjd` (optional), `brotjli` (optional).
 
 ## Test Suite
 
-- **363 tests** across 50+ source files — true integration tests against real sockets on ephemeral ports
+- **424 tests** across 50+ source files — true integration tests against real sockets on ephemeral ports
 - Covers: byte-level protocol parsing, request smuggling, chunked encoding, multipart, cookies, WebSocket, TLS, CORS, inbound/outbound compression, concurrent load + keep-alive reuse, fuzz payloads, network impairment, per-IP limiting, timeout correctness, and loop-stall / off-loop-isolation regressions (a slow disk read, a heavy inbound finalize, or an offloaded handler must never stall or corrupt other connections)
 - `forkCount=1`, `reuseForks=true`, 600 s fork timeout
 

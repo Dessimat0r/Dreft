@@ -5,7 +5,6 @@ import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -41,9 +40,9 @@ public class ConcurrentFuzzTest {
 
 	@BeforeClass
 	public static void setUp() throws Exception {
-		try (ServerSocket probe = new ServerSocket(0)) { PORT = probe.getLocalPort(); }
 		server = new HttpServer(new Application(handlers()));
-		server.bind(PORT);
+		server.bind(0);
+		PORT = server.getPort();
 		server.start(1);
 		TestServerSupport.awaitListening(PORT);
 	}
@@ -139,10 +138,9 @@ public class ConcurrentFuzzTest {
 
 	@Test
 	public void concurrentFuzzStormAcrossMultipleReactors() throws Exception {
-		int mrPort;
-		try (ServerSocket probe = new ServerSocket(0)) { mrPort = probe.getLocalPort(); }
 		HttpServer mr = new HttpServer(new Application(handlers()));
-		mr.bind(mrPort);
+		mr.bind(0);
+		int mrPort = mr.getPort();
 		mr.start(4);
 		try {
 			TestServerSupport.awaitListening(mrPort);

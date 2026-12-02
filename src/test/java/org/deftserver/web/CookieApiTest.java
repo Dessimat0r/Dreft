@@ -77,41 +77,41 @@ public class CookieApiTest {
 
 	@Test
 	public void testCookieParsingAndCookieAPI() throws Exception {
-		HttpClient client = HttpClient.newHttpClient();
-		HttpRequest request = HttpRequest.newBuilder()
-				.uri(URI.create("http://localhost:" + PORT + "/cookie"))
-				.header("Cookie", "user=RogerSchild; other=123")
-				.GET()
-				.build();
+		try (HttpClient client = HttpClient.newHttpClient()) {
+			HttpRequest request = HttpRequest.newBuilder()
+					.uri(URI.create("http://localhost:" + PORT + "/cookie"))
+					.header("Cookie", "user=RogerSchild; other=123")
+					.GET()
+					.build();
 
-		HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-		
-		assertEquals(200, response.statusCode());
-		assertEquals("user:RogerSchild", response.body());
-		
-		// Assert Set-Cookie headers are returned correctly
-		List<String> setCookies = response.headers().allValues("Set-Cookie");
-		assertNotNull(setCookies);
-		assertEquals(2, setCookies.size());
-		
-		boolean foundSession = false;
-		boolean foundTheme = false;
-		for (String rawCookie : setCookies) {
-			if (rawCookie.startsWith("session=abc123_session")) {
-				assertTrue(rawCookie.contains("Path=/custom"));
-				assertTrue(rawCookie.contains("Max-Age=3600"));
-				assertTrue(rawCookie.contains("Secure"));
-				assertTrue(rawCookie.contains("HttpOnly"));
-				assertTrue(rawCookie.contains("SameSite=Lax"));
-				foundSession = true;
-			} else if (rawCookie.startsWith("theme=dark")) {
-				assertTrue(rawCookie.contains("Domain=localhost"));
-				foundTheme = true;
+			HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+			assertEquals(200, response.statusCode());
+			assertEquals("user:RogerSchild", response.body());
+
+			List<String> setCookies = response.headers().allValues("Set-Cookie");
+			assertNotNull(setCookies);
+			assertEquals(2, setCookies.size());
+
+			boolean foundSession = false;
+			boolean foundTheme = false;
+			for (String rawCookie : setCookies) {
+				if (rawCookie.startsWith("session=abc123_session")) {
+					assertTrue(rawCookie.contains("Path=/custom"));
+					assertTrue(rawCookie.contains("Max-Age=3600"));
+					assertTrue(rawCookie.contains("Secure"));
+					assertTrue(rawCookie.contains("HttpOnly"));
+					assertTrue(rawCookie.contains("SameSite=Lax"));
+					foundSession = true;
+				} else if (rawCookie.startsWith("theme=dark")) {
+					assertTrue(rawCookie.contains("Domain=localhost"));
+					foundTheme = true;
+				}
 			}
+
+			assertTrue(foundSession);
+			assertTrue(foundTheme);
 		}
-		
-		assertTrue(foundSession);
-		assertTrue(foundTheme);
 	}
 
 	// --- Response-splitting / header-injection defence (CR/LF/control chars rejected) ---

@@ -12,6 +12,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import org.deftserver.util.HttpRequestHelper;
@@ -54,13 +55,13 @@ public class HttpRequestTest {
 
 		List<String> expectedHeaderNamesInRequest1 = Arrays.asList(new String[]{"User-Agent", "Host", "Accept", "From"});
 		for (String expectedHeaderName : expectedHeaderNamesInRequest1) {
-			assertTrue(request1.getHeaders().containsKey(expectedHeaderName.toLowerCase()));
+			assertTrue(request1.getHeaders().containsKey(expectedHeaderName.toLowerCase(Locale.ROOT)));
 		}
 
 		List<String> expectedHeaderNamesInRequest2 = Arrays.asList(new String[]{"Host", "User-Agent", "Accept", "From",
 				"Accept-Language", "Accept-Encoding", "Accept-Charset", "Keep-Alive", "Connection"});
 		for (String expectedHeaderName : expectedHeaderNamesInRequest2) {
-			assertTrue(request2.getHeaders().containsKey(expectedHeaderName.toLowerCase()));
+			assertTrue(request2.getHeaders().containsKey(expectedHeaderName.toLowerCase(Locale.ROOT)));
 		}
 
 		// TODO RS 100920 verify that the headers exist

@@ -6,7 +6,6 @@ import static org.junit.Assert.assertTrue;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -44,9 +43,6 @@ public class NetworkImpairmentTest {
 
 	@BeforeClass
 	public static void setUp() throws Exception {
-		try (ServerSocket probe = new ServerSocket(0)) {
-			PORT = probe.getLocalPort();
-		}
 		Map<String, RequestHandler> handlers = new HashMap<>();
 		handlers.put("/", new RequestHandler() {
 			@Override public void get(HttpRequest req, HttpResponse resp) { resp.write("ok"); }
@@ -55,7 +51,8 @@ public class NetworkImpairmentTest {
 			@Override public void get(HttpRequest req, HttpResponse resp) { resp.write(BIG_BODY); }
 		});
 		server = new HttpServer(new Application(handlers));
-		server.bind(PORT);
+		server.bind(0);
+		PORT = server.getPort();
 		server.start(1); // dedicated, isolated IOLoop
 		TestServerSupport.awaitListening(PORT);
 	}

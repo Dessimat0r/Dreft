@@ -8,7 +8,6 @@ import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -19,21 +18,15 @@ import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.security.KeyStore;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
-import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 
 import org.deftserver.io.IOLoop;
 import org.deftserver.web.handler.RequestHandler;
@@ -114,28 +107,16 @@ public class P0RegressionTest {
 		plainServer.start(1);
 		TestServerSupport.awaitListening(plainPort);
 
-		KeyStore ks = KeyStore.getInstance("PKCS12");
-		try (FileInputStream fis = new FileInputStream("src/test/resources/keystore.p12")) {
-			ks.load(fis, "password".toCharArray());
-		}
-		KeyManagerFactory kmf = KeyManagerFactory.getInstance("SunX509");
-		kmf.init(ks, "password".toCharArray());
-		SSLContext serverCtx = SSLContext.getInstance("TLS");
-		serverCtx.init(kmf.getKeyManagers(), null, null);
+		SSLContext serverCtx = TestTlsSupport.createServerSslContext();
 
 		tlsServer = new HttpServer(new Application(handlers));
 		tlsServer.enableSSL(serverCtx);
 		tlsServer.bind(0);
 		tlsPort = tlsServer.getPort();
 		tlsServer.start(1);
-		TestServerSupport.awaitListening(tlsPort);
 
-		SSLContext clientCtx = SSLContext.getInstance("TLS");
-		clientCtx.init(null, new TrustManager[] { new X509TrustManager() {
-			public void checkClientTrusted(X509Certificate[] c, String a) { }
-			public void checkServerTrusted(X509Certificate[] c, String a) { }
-			public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-		} }, new SecureRandom());
+		SSLContext clientCtx = TestTlsSupport.createTrustAllClientSslContext();
+		TestServerSupport.awaitTlsListening(tlsPort, clientCtx);
 		trustAllFactory = clientCtx.getSocketFactory();
 	}
 

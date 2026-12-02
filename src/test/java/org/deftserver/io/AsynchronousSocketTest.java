@@ -3,15 +3,15 @@ package org.deftserver.io;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
-import java.io.DataInputStream;
+import java.io.BufferedReader;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
+import java.io.InputStreamReader;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.channels.SelectableChannel;
 import java.nio.channels.SocketChannel;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -26,6 +26,8 @@ public class AsynchronousSocketTest {
 	public static final String HOST = "localhost";
 	private int port;
 	private IOLoop ioLoop;
+	private Thread loopThread;
+	private ServerSocket server;
 	private AsynchronousSocket socket;
 	private CountDownLatch latch;
 
@@ -35,54 +37,44 @@ public class AsynchronousSocketTest {
 		SelectableChannel channel = SocketChannel.open();
 		channel.configureBlocking(false);
 		socket = new AsynchronousSocket(ioLoop, channel);
-		latch = new CountDownLatch(3);	// 3 op/callbacks (connect, write, read)
+		latch = new CountDownLatch(3);
 
-		// start the IOLoop from a new thread so we dont block this test.
-		Thread.ofPlatform().start(() -> ioLoop.start());
-		Thread.sleep(300);	// hack to avoid SLF4J warning
-		
-		final CountDownLatch latch = new CountDownLatch(1);	
-		final ServerSocket server = new ServerSocket(0);
+		CountDownLatch loopStarted = new CountDownLatch(1);
+		loopThread = Thread.ofPlatform().daemon(true).start(ioLoop::start);
+		ioLoop.addCallback(loopStarted::countDown);
+		assertTrue(loopStarted.await(5, TimeUnit.SECONDS));
+
+		CountDownLatch serverListening = new CountDownLatch(1);
+		server = new ServerSocket(0);
 		port = server.getLocalPort();
-		Thread.ofPlatform().start(() -> {
-			InputStream is = null;
-			DataOutputStream os = null;
+		Thread.ofPlatform().daemon(true).start(() -> {
 			try {
-				System.out.println("waiting for client...");
-				latch.countDown();
-				Socket client = server.accept();
-				System.out.println("client connected..");
-				is = client.getInputStream();
-				os = new DataOutputStream(client.getOutputStream());
-
-				java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(is));
-				String recevied = reader.readLine();
-				System.out.println("about to send: " + recevied);
-				os.writeBytes(recevied.toUpperCase());
-				System.out.println("sent data to client, shutdown server...");
-				server.close();
-			} catch (Exception e) {
-				e.printStackTrace();
-			} finally {
-				closeQuietly(is, os);
+				serverListening.countDown();
+				try (Socket client = server.accept();
+					BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream()));
+					DataOutputStream os = new DataOutputStream(client.getOutputStream())) {
+					String received = reader.readLine();
+					if (received != null) {
+						os.writeBytes(received.toUpperCase(Locale.ROOT));
+					}
+				}
+			} catch (IOException ignore) {
 			}
 		});
-		
-		latch.await(5, TimeUnit.SECONDS);
-	}
-	
-	@After
-	public void tearDown() throws InterruptedException {
-		ioLoop.addCallback(() -> ioLoop.stop());
-		Thread.sleep(300);	// give the IOLoop thread some time to gracefully shutdown
+
+		assertTrue(serverListening.await(5, TimeUnit.SECONDS));
 	}
 
-	private void closeQuietly(InputStream is, OutputStream os) {
-		try {
-			if (is != null) is.close();
-			if (os != null) os.close();
-		} catch (IOException e) {
-			e.printStackTrace();
+	@After
+	public void tearDown() throws Exception {
+		if (ioLoop != null) {
+			ioLoop.addCallback(ioLoop::dispose);
+		}
+		if (loopThread != null) {
+			loopThread.join(2000);
+		}
+		if (server != null && !server.isClosed()) {
+			server.close();
 		}
 	}
 
@@ -92,23 +84,22 @@ public class AsynchronousSocketTest {
 			public void onFailure(Throwable caught) { }
 			public void onSuccess(Boolean result) { onConnect(); }
 		};
-		socket.connect(HOST, port, ccb);
-		
-		latch.await(5, TimeUnit.SECONDS);
-		
+		ioLoop.addCallback(() -> socket.connect(HOST, port, ccb));
+
+		assertTrue(latch.await(5, TimeUnit.SECONDS));
 		assertEquals(0, latch.getCount());
 	}
 
 	@Test
 	public void connectWriteAndReadFutureTest() throws Exception {
 		CountDownLatch futureLatch = new CountDownLatch(1);
-		socket.connect(HOST, port)
+		ioLoop.addCallback(() -> socket.connect(HOST, port)
 			.thenCompose(res -> socket.write("roger|\r\n"))
 			.thenCompose(res -> socket.readUntil("|"))
 			.thenAccept(res -> {
 				assertEquals("ROGER", res);
 				futureLatch.countDown();
-			});
+			}));
 		assertTrue(futureLatch.await(5, TimeUnit.SECONDS));
 	}
 	

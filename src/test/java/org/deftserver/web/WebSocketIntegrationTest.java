@@ -123,25 +123,22 @@ public class WebSocketIntegrationTest {
 			}
 		};
 
-		HttpClient client = HttpClient.newHttpClient();
-		WebSocket webSocket = client.newWebSocketBuilder()
-				.buildAsync(URI.create("ws://localhost:" + PORT + "/ws"), listener)
-				.get(5, TimeUnit.SECONDS);
+		try (HttpClient client = HttpClient.newHttpClient()) {
+			WebSocket webSocket = client.newWebSocketBuilder()
+					.buildAsync(URI.create("ws://localhost:" + PORT + "/ws"), listener)
+					.get(5, TimeUnit.SECONDS);
 
-		assertNotNull(webSocket);
-		
-		// Send message from client to server
-		webSocket.sendText("Hello Dreft WebSockets!", true);
-		
-		// Assert that the server responded with the expected echo message
-		String serverResponse = messageFuture.get(5, TimeUnit.SECONDS);
-		assertEquals("echo: Hello Dreft WebSockets!", serverResponse);
-		
-		// Close the socket
-		webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Bye!").get(5, TimeUnit.SECONDS);
-		
-		// Assert that client-side close listener was notified
-		assertTrue(closeLatch.await(5, TimeUnit.SECONDS));
+			assertNotNull(webSocket);
+
+			webSocket.sendText("Hello Dreft WebSockets!", true);
+
+			String serverResponse = messageFuture.get(5, TimeUnit.SECONDS);
+			assertEquals("echo: Hello Dreft WebSockets!", serverResponse);
+
+			webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Bye!").get(5, TimeUnit.SECONDS);
+
+			assertTrue(closeLatch.await(5, TimeUnit.SECONDS));
+		}
 	}
 
 	@Test
@@ -157,18 +154,17 @@ public class WebSocketIntegrationTest {
 					return null;
 				}
 				@Override public void onError(WebSocket ws, Throwable error) {
-					closed.countDown(); // an abrupt server close may surface as an error
+					closed.countDown();
 				}
 			};
-			HttpClient client = HttpClient.newHttpClient();
-			WebSocket ws = client.newWebSocketBuilder()
-					.buildAsync(URI.create("ws://localhost:" + PORT + "/ws"), listener)
-					.get(5, TimeUnit.SECONDS);
-			assertNotNull(ws);
-			// Send nothing: the idle WebSocket must be reaped by the (lowered) idle timeout, not held
-			// open indefinitely.
-			assertTrue("idle WebSocket should have been closed by the idle timeout",
-				closed.await(4, TimeUnit.SECONDS));
+			try (HttpClient client = HttpClient.newHttpClient()) {
+				WebSocket ws = client.newWebSocketBuilder()
+						.buildAsync(URI.create("ws://localhost:" + PORT + "/ws"), listener)
+						.get(5, TimeUnit.SECONDS);
+				assertNotNull(ws);
+				assertTrue("idle WebSocket should have been closed by the idle timeout",
+					closed.await(4, TimeUnit.SECONDS));
+			}
 		} finally {
 			org.deftserver.web.http.HttpProtocol.WEBSOCKET_IDLE_TIMEOUT_MS = original;
 		}
@@ -194,22 +190,22 @@ public class WebSocketIntegrationTest {
 			}
 		};
 
-		HttpClient client = HttpClient.newHttpClient();
-		WebSocket webSocket = client.newWebSocketBuilder()
-				.buildAsync(URI.create("ws://localhost:" + PORT + "/ws"), listener)
-				.get(5, TimeUnit.SECONDS);
+		try (HttpClient client = HttpClient.newHttpClient()) {
+			WebSocket webSocket = client.newWebSocketBuilder()
+					.buildAsync(URI.create("ws://localhost:" + PORT + "/ws"), listener)
+					.get(5, TimeUnit.SECONDS);
 
-		byte[] payload = new byte[] {1, 2, 3, 4, 5};
-		webSocket.sendBinary(java.nio.ByteBuffer.wrap(payload), true).get(5, TimeUnit.SECONDS);
+			byte[] payload = new byte[] {1, 2, 3, 4, 5};
+			webSocket.sendBinary(java.nio.ByteBuffer.wrap(payload), true).get(5, TimeUnit.SECONDS);
 
-		byte[] echoed = binaryFuture.get(5, TimeUnit.SECONDS);
-		// Server prefixes 0xBB then echoes the payload.
-		assertEquals(payload.length + 1, echoed.length);
-		assertEquals((byte) 0xBB, echoed[0]);
-		for (int i = 0; i < payload.length; i++) {
-			assertEquals(payload[i], echoed[i + 1]);
+			byte[] echoed = binaryFuture.get(5, TimeUnit.SECONDS);
+			assertEquals(payload.length + 1, echoed.length);
+			assertEquals((byte) 0xBB, echoed[0]);
+			for (int i = 0; i < payload.length; i++) {
+				assertEquals(payload[i], echoed[i + 1]);
+			}
+			webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Bye!").get(5, TimeUnit.SECONDS);
 		}
-		webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Bye!").get(5, TimeUnit.SECONDS);
 	}
 
 	@Test
@@ -353,15 +349,16 @@ public class WebSocketIntegrationTest {
 			}
 		};
 
-		HttpClient client = HttpClient.newHttpClient();
-		WebSocket webSocket = client.newWebSocketBuilder()
-				.buildAsync(URI.create("ws://localhost:" + PORT + "/ws"), listener)
-				.get(5, TimeUnit.SECONDS);
+		try (HttpClient client = HttpClient.newHttpClient()) {
+			WebSocket webSocket = client.newWebSocketBuilder()
+					.buildAsync(URI.create("ws://localhost:" + PORT + "/ws"), listener)
+					.get(5, TimeUnit.SECONDS);
 
-		webSocket.sendText(big, true);
-		String serverResponse = messageFuture.get(5, TimeUnit.SECONDS);
-		assertEquals("echo: " + big, serverResponse);
-		webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Bye!").get(5, TimeUnit.SECONDS);
+			webSocket.sendText(big, true);
+			String serverResponse = messageFuture.get(5, TimeUnit.SECONDS);
+			assertEquals("echo: " + big, serverResponse);
+			webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Bye!").get(5, TimeUnit.SECONDS);
+		}
 	}
 
 	@Test
@@ -381,20 +378,19 @@ public class WebSocketIntegrationTest {
 			}
 		};
 
-		HttpClient client = HttpClient.newHttpClient();
-		WebSocket webSocket = client.newWebSocketBuilder()
-				.buildAsync(URI.create("ws://localhost:" + PORT + "/ws"), listener)
-				.get(5, TimeUnit.SECONDS);
+		try (HttpClient client = HttpClient.newHttpClient()) {
+			WebSocket webSocket = client.newWebSocketBuilder()
+					.buildAsync(URI.create("ws://localhost:" + PORT + "/ws"), listener)
+					.get(5, TimeUnit.SECONDS);
 
-		// Send a single logical message in two fragments (last=false then last=true).
-		webSocket.sendText("Frag-", false).get(5, TimeUnit.SECONDS);
-		webSocket.sendText("mented", true).get(5, TimeUnit.SECONDS);
+			webSocket.sendText("Frag-", false).get(5, TimeUnit.SECONDS);
+			webSocket.sendText("mented", true).get(5, TimeUnit.SECONDS);
 
-		// The server must reassemble both fragments into one onMessage and echo it once.
-		String serverResponse = messageFuture.get(5, TimeUnit.SECONDS);
-		assertEquals("echo: Frag-mented", serverResponse);
+			String serverResponse = messageFuture.get(5, TimeUnit.SECONDS);
+			assertEquals("echo: Frag-mented", serverResponse);
 
-		webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Bye!").get(5, TimeUnit.SECONDS);
+			webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Bye!").get(5, TimeUnit.SECONDS);
+		}
 	}
 
 	@Test
@@ -456,14 +452,15 @@ public class WebSocketIntegrationTest {
 			}
 			@Override public void onError(WebSocket ws, Throwable error) { closeLatch.countDown(); }
 		};
-		HttpClient client = HttpClient.newHttpClient();
-		WebSocket ws = client.newWebSocketBuilder()
-				.buildAsync(URI.create("ws://localhost:" + PORT + "/ws"), listener)
-				.get(5, TimeUnit.SECONDS);
-		assertNotNull(ws);
-		ws.sendText("ping", true);
-		assertEquals("echo: ping", messageFuture.get(5, TimeUnit.SECONDS));
-		ws.sendClose(WebSocket.NORMAL_CLOSURE, "Bye!").get(5, TimeUnit.SECONDS);
-		assertTrue(closeLatch.await(5, TimeUnit.SECONDS));
+		try (HttpClient client = HttpClient.newHttpClient()) {
+			WebSocket ws = client.newWebSocketBuilder()
+					.buildAsync(URI.create("ws://localhost:" + PORT + "/ws"), listener)
+					.get(5, TimeUnit.SECONDS);
+			assertNotNull(ws);
+			ws.sendText("ping", true);
+			assertEquals("echo: ping", messageFuture.get(5, TimeUnit.SECONDS));
+			ws.sendClose(WebSocket.NORMAL_CLOSURE, "Bye!").get(5, TimeUnit.SECONDS);
+			assertTrue(closeLatch.await(5, TimeUnit.SECONDS));
+		}
 	}
 }

@@ -450,21 +450,22 @@ public class DeftSystemTest {
 
 	private void doSimpleGetRequest() throws IOException, InterruptedException {
 		String[] expectedHeaders = {"Server", "Date", "Content-Length", "Etag", "Connection"};
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertEquals(200, response.statusCode());
+			assertEquals(200, response.statusCode());
 
-		for (String header : expectedHeaders) {
-			assertTrue(response.headers().firstValue(header).isPresent());
+			for (String header : expectedHeaders) {
+				assertTrue(response.headers().firstValue(header).isPresent());
+			}
+
+			assertEquals(expectedPayload, response.body().trim());
+			assertEquals(expectedPayload.length()+"", response.headers().firstValue("Content-Length").orElse(""));
 		}
-
-		assertEquals(expectedPayload, response.body().trim());
-		assertEquals(expectedPayload.length()+"", response.headers().firstValue("Content-Length").orElse(""));
 	}
 
 	/**
@@ -474,148 +475,158 @@ public class DeftSystemTest {
 	 */
 	@Test
 	public void wTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/w"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/w"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals("1", response.body().trim());
-		assertEquals("1", response.headers().firstValue("Content-Length").orElse(""));
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals("1", response.body().trim());
+			assertEquals("1", response.headers().firstValue("Content-Length").orElse(""));
+		}
 	}
 
 
 	@Test
 	public void wwTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/ww"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/ww"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals("12", response.body().trim());
-		assertEquals("2", response.headers().firstValue("Content-Length").orElse(""));
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals("12", response.body().trim());
+			assertEquals("2", response.headers().firstValue("Content-Length").orElse(""));
+		}
 	}
 
 	@Test
 	public void wwfwTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/wwfw"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/wwfw"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals("123", response.body().trim());
-		assertEquals(3, response.headers().map().size());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals("123", response.body().trim());
+			assertEquals(3, response.headers().map().size());
+		}
 	}
 
 	@Test
 	public void wfwfTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/wfwf"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/wfwf"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals("12", response.body().trim());
-		assertEquals(3, response.headers().map().size());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals("12", response.body().trim());
+			assertEquals(3, response.headers().map().size());
+		}
 	}
 	
 	@Test
 	public void wfffwfffTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/wfffwfff"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/wfffwfff"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals("12", response.body().trim());
-		assertEquals(3, response.headers().map().size());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals("12", response.body().trim());
+			assertEquals(3, response.headers().map().size());
+		}
 	}
 
 	@Test
 	public void deleteTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/delete"))
-			.DELETE()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/delete"))
+				.DELETE()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals("delete", response.body().trim());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals("delete", response.body().trim());
+		}
 	}
 
 	@Test
 	public void PostTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/post"))
-			.POST(java.net.http.HttpRequest.BodyPublishers.noBody())
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/post"))
+				.POST(java.net.http.HttpRequest.BodyPublishers.noBody())
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals("post", response.body().trim());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals("post", response.body().trim());
+		}
 	}
 
 	@Test
 	public void putTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/put"))
-			.PUT(java.net.http.HttpRequest.BodyPublishers.noBody())
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/put"))
+				.PUT(java.net.http.HttpRequest.BodyPublishers.noBody())
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals("put", response.body().trim());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals("put", response.body().trim());
+		}
 	}
 
 	@Test
 	public void capturingTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/capturing/1911"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/capturing/1911"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals("/capturing/1911", response.body().trim());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals("/capturing/1911", response.body().trim());
+		}
 	}
 
 	@Test
 	public void erroneousCapturingTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/capturing/r1911"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/capturing/r1911"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(404, response.statusCode());
-		assertEquals("<html><head><title>404: Not found</title></head><body>Requested resource: <tt>/capturing/r1911</tt> was not found.</body>", response.body().trim());
+			assertNotNull(response);
+			assertEquals(404, response.statusCode());
+			assertEquals("<html><head><title>404: Not found</title></head><body>Requested resource: <tt>/capturing/r1911</tt> was not found.</body>", response.body().trim());
+		}
 	}
 
 	@Test
@@ -624,26 +635,29 @@ public class DeftSystemTest {
 		int nRequests = 50;
 		final CountDownLatch latch = new CountDownLatch(nRequests);
 		ExecutorService executor = Executors.newFixedThreadPool(nThreads);
-
-		for (int i = 1; i <= nRequests; i++) {
-			executor.submit(new Runnable() {
-
-				@Override
-				public void run() {
-					try {
-						doSimpleGetRequest();
-						latch.countDown();
-					} catch (Exception e) {
-						e.printStackTrace();
-					}
-				}
-
-			});
-		}
 		try {
-			latch.await(15 * 1000, TimeUnit.MILLISECONDS);	// max wait time
-		} catch (InterruptedException e) {
-			e.printStackTrace();
+			for (int i = 1; i <= nRequests; i++) {
+				executor.submit(new Runnable() {
+
+					@Override
+					public void run() {
+						try {
+							doSimpleGetRequest();
+							latch.countDown();
+						} catch (Exception e) {
+							e.printStackTrace();
+						}
+					}
+
+				});
+			}
+			try {
+				latch.await(15 * 1000, TimeUnit.MILLISECONDS);
+			} catch (InterruptedException e) {
+				e.printStackTrace();
+			}
+		} finally {
+			executor.shutdownNow();
 		}
 		if (latch.getCount() != 0) {
 			assertTrue("Did not finish " + nRequests + " # of requests", false);
@@ -652,10 +666,10 @@ public class DeftSystemTest {
 
 	@Test
 	public void keepAliveRequestTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-
-		for (int i = 1; i <= 5; i++) {
-			doKeepAliveRequestTest(httpclient);
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			for (int i = 1; i <= 5; i++) {
+				doKeepAliveRequestTest(httpclient);
+			}
 		}
 	}
 
@@ -693,131 +707,131 @@ public class DeftSystemTest {
 
 	@Test
 	public void httpExceptionTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/throw"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/throw"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(500, response.statusCode());
-		// The tiny error body ("exception message", 17 B) is below COMPRESSION_MIN_SIZE (V3-57), so it
-		// is sent identity (NOT gzipped) — gzip would only make it larger. The error path still emits
-		// X-Content-Type-Options: nosniff.
-		assertEquals("nosniff", response.headers().firstValue("X-Content-Type-Options").orElse(null));
-		assertNull("a sub-threshold error body must not be gzipped", response.headers().firstValue("Content-Encoding").orElse(null));
-		assertEquals("exception message", response.body().trim());
+			assertNotNull(response);
+			assertEquals(500, response.statusCode());
+			assertEquals("nosniff", response.headers().firstValue("X-Content-Type-Options").orElse(null));
+			assertNull("a sub-threshold error body must not be gzipped", response.headers().firstValue("Content-Encoding").orElse(null));
+			assertEquals("exception message", response.body().trim());
+		}
 	}
 
 	@Test
 	public void asyncHttpExceptionTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/async_throw"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/async_throw"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(500, response.statusCode());
-		// Tiny error body below COMPRESSION_MIN_SIZE (V3-57) → identity, not gzipped.
-		assertEquals("nosniff", response.headers().firstValue("X-Content-Type-Options").orElse(null));
-		assertNull("a sub-threshold error body must not be gzipped", response.headers().firstValue("Content-Encoding").orElse(null));
-		assertEquals("exception message", response.body().trim());
+			assertNotNull(response);
+			assertEquals(500, response.statusCode());
+			assertEquals("nosniff", response.headers().firstValue("X-Content-Type-Options").orElse(null));
+			assertNull("a sub-threshold error body must not be gzipped", response.headers().firstValue("Content-Encoding").orElse(null));
+			assertEquals("exception message", response.body().trim());
+		}
 	}
 
 	@Test
 	public void staticFileRequestTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/src/test/resources/test.txt"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/src/test/resources/test.txt"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		// Content-Type is resolved extension-first (.txt → text/plain) with a UTF-8 charset appended.
-		assertEquals("text/plain; charset=utf-8", response.headers().firstValue("Content-Type").orElse(null));
-		assertEquals("test.txt", response.body().trim());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals("text/plain; charset=utf-8", response.headers().firstValue("Content-Type").orElse(null));
+			assertEquals("test.txt", response.body().trim());
+		}
 	}
 
 	@Test
 	public void pictureStaticFileRequestTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/src/test/resources/n792205362_2067.jpg"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/src/test/resources/n792205362_2067.jpg"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals("54963", response.headers().firstValue("Content-Length").orElse(null));
-		assertEquals("image/jpeg", response.headers().firstValue("Content-Type").orElse(null));
-		assertNotNull(response.headers().firstValue("Last-Modified").orElse(null));
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals("54963", response.headers().firstValue("Content-Length").orElse(null));
+			assertEquals("image/jpeg", response.headers().firstValue("Content-Type").orElse(null));
+			assertNotNull(response.headers().firstValue("Last-Modified").orElse(null));
+		}
 	}
 	
 	@Test
 	public void pictureStaticLargeFileRequestTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/src/test/resources/f4_impact_1_original.jpg"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/src/test/resources/f4_impact_1_original.jpg"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		//assertEquals("2145094", response.getFirstHeader("Content-Length").getValue()); // my mb says 2145066, imac says 2145094
-		assertEquals("image/jpeg", response.headers().firstValue("Content-Type").orElse(null));
-		assertNotNull(response.headers().firstValue("Last-Modified").orElse(null));
-		// TODO RS 101026 Verify that the actual body/entity is 2145094 bytes big (when we have support for "large" file)
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals("image/jpeg", response.headers().firstValue("Content-Type").orElse(null));
+			assertNotNull(response.headers().firstValue("Last-Modified").orElse(null));
+		}
 	}
 
 	@Test
 	public void noBodyRequest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/no_body"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/no_body"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		String[] expectedHeaders = {"Server", "Date", "Content-Length", "Connection"};
+			String[] expectedHeaders = {"Server", "Date", "Content-Length", "Connection"};
 
-		assertEquals(200, response.statusCode());
+			assertEquals(200, response.statusCode());
 
-		for (String header : expectedHeaders) {
-			assertTrue(response.headers().firstValue(header).isPresent());
+			for (String header : expectedHeaders) {
+				assertTrue(response.headers().firstValue(header).isPresent());
+			}
+
+			assertEquals("", response.body().trim());
+			assertEquals("0", response.headers().firstValue("Content-Length").orElse(null));
 		}
-
-		assertEquals("", response.body().trim());
-		assertEquals("0", response.headers().firstValue("Content-Length").orElse(null));
 	}
 
 	@Test
 	public void movedPermanentlyRequest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newBuilder()
-			.followRedirects(java.net.http.HttpClient.Redirect.NORMAL)
-			.build();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/moved_perm"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newBuilder()
+				.followRedirects(java.net.http.HttpClient.Redirect.NORMAL)
+				.build()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/moved_perm"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		String[] expectedHeaders = {"Server", "Date", "Content-Length", "Connection", "Etag"};
+			String[] expectedHeaders = {"Server", "Date", "Content-Length", "Connection", "Etag"};
 
-		assertEquals(200, response.statusCode());
+			assertEquals(200, response.statusCode());
 
-		for (String header : expectedHeaders) {
-			assertTrue(response.headers().firstValue(header).isPresent());
+			for (String header : expectedHeaders) {
+				assertTrue(response.headers().firstValue(header).isPresent());
+			}
+
+			assertEquals(expectedPayload, response.body().trim());
+			assertEquals(expectedPayload.length()+"", response.headers().firstValue("Content-Length").orElse(null));
 		}
-
-		assertEquals(expectedPayload, response.body().trim());
-		assertEquals(expectedPayload.length()+"", response.headers().firstValue("Content-Length").orElse(null));
 	}
 
 	@Test
@@ -834,16 +848,17 @@ public class DeftSystemTest {
 
 	@Test
 	public void userDefinedStaticContentHandlerTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/static_file_handler"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/static_file_handler"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals("8", response.headers().firstValue("Content-Length").orElse(null));
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals("8", response.headers().firstValue("Content-Length").orElse(null));
+		}
 	}
 
 	@Test
@@ -891,40 +906,42 @@ public class DeftSystemTest {
 
 	@Test
 	public void keyValueStoreClientTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/keyvalue"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/keyvalue"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals("7", response.headers().firstValue("Content-Length").orElse(null));
-		assertEquals("kickass", response.body().trim());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals("7", response.headers().firstValue("Content-Length").orElse(null));
+			assertEquals("kickass", response.body().trim());
+		}
 	}
 
 	//formerly used Ning async-http-client; now uses JDK java.net.http.HttpClient
 	@Test
 	public void doSimpleAsyncRequestTestWithNing() throws IOException, InterruptedException {
 		int iterations = 5;
-		java.net.http.HttpClient httpClient = java.net.http.HttpClient.newHttpClient();
-		List<String> expectedHeaders = Arrays.asList("Server", "Date", "Content-Length", "Etag", "Connection");
-		for (int i = 1; i <= iterations; i++) {
-			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-					.uri(URI.create("http://localhost:" + PORT + "/"))
-					.GET()
-					.build();
-			try {
-				java.net.http.HttpResponse<String> response = httpClient.send(request, BodyHandlers.ofString());
-				assertEquals(200, response.statusCode());
-				assertEquals(expectedPayload, response.body());
-				for (String header : expectedHeaders) {
-					assertTrue("Missing header: " + header, response.headers().firstValue(header).isPresent());
+		try (java.net.http.HttpClient httpClient = java.net.http.HttpClient.newHttpClient()) {
+			List<String> expectedHeaders = Arrays.asList("Server", "Date", "Content-Length", "Etag", "Connection");
+			for (int i = 1; i <= iterations; i++) {
+				java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+						.uri(URI.create("http://localhost:" + PORT + "/"))
+						.GET()
+						.build();
+				try {
+					java.net.http.HttpResponse<String> response = httpClient.send(request, BodyHandlers.ofString());
+					assertEquals(200, response.statusCode());
+					assertEquals(expectedPayload, response.body());
+					for (String header : expectedHeaders) {
+						assertTrue("Missing header: " + header, response.headers().firstValue(header).isPresent());
+					}
+					assertEquals(String.valueOf(expectedPayload.length()), response.headers().firstValue("Content-Length").orElse(""));
+				} catch (java.net.http.HttpTimeoutException e) {
+					throw new AssertionError("Request timed out", e);
 				}
-				assertEquals(String.valueOf(expectedPayload.length()), response.headers().firstValue("Content-Length").orElse(""));
-			} catch (java.net.http.HttpTimeoutException e) {
-				throw new AssertionError("Request timed out", e);
 			}
 		}
 	}
@@ -969,49 +986,52 @@ public class DeftSystemTest {
 	
 	@Test
 	public void _450KBEntityTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/450kb_body"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/450kb_body"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals(_450KBResponseEntityRequestHandler.entity, response.body().trim());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals(_450KBResponseEntityRequestHandler.entity, response.body().trim());
+		}
 	}
 	
 	@Test
 	public void smallHttpPostBodyWithUnusualCharactersTest() throws IOException, InterruptedException {
 		final String body = "Räger Schildmäijår";
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/echo"))
-			.header("Content-Type", "text/plain; charset=ISO-8859-1")
-			.POST(java.net.http.HttpRequest.BodyPublishers.ofString(body, java.nio.charset.Charset.forName("ISO-8859-1")))
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());	
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/echo"))
+				.header("Content-Type", "text/plain; charset=ISO-8859-1")
+				.POST(java.net.http.HttpRequest.BodyPublishers.ofString(body, java.nio.charset.Charset.forName("ISO-8859-1")))
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals(body, response.body().trim());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals(body, response.body().trim());
+		}
 	}
 	
 	@Test
 	public void smallHttpPostBodyTest() throws IOException, InterruptedException {
 		final String body = "Roger Schildmeijer";
-		java.net.http.HttpClient httpClient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-				.uri(URI.create("http://localhost:" + PORT + "/echo"))
-				.POST(BodyPublishers.ofString(body))
-				.build();
-		try {
-			java.net.http.HttpResponse<String> response = httpClient.send(request, BodyHandlers.ofString());
-			assertNotNull(response);
-			assertEquals(200, response.statusCode());
-			assertEquals(body, response.body());
-		} catch (java.net.http.HttpTimeoutException e) {
-			throw new AssertionError("Request timed out", e);
+		try (java.net.http.HttpClient httpClient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+					.uri(URI.create("http://localhost:" + PORT + "/echo"))
+					.POST(BodyPublishers.ofString(body))
+					.build();
+			try {
+				java.net.http.HttpResponse<String> response = httpClient.send(request, BodyHandlers.ofString());
+				assertNotNull(response);
+				assertEquals(200, response.statusCode());
+				assertEquals(body, response.body());
+			} catch (java.net.http.HttpTimeoutException e) {
+				throw new AssertionError("Request timed out", e);
+			}
 		}
 	}
 	
@@ -1022,18 +1042,19 @@ public class DeftSystemTest {
 			sb.append("Roger Schildmeijer: ").append(i).append("\n");
 		}
 		String body = sb.toString();
-		java.net.http.HttpClient httpClient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-				.uri(URI.create("http://localhost:" + PORT + "/echo"))
-				.POST(BodyPublishers.ofString(body))
-				.build();
-		try {
-			java.net.http.HttpResponse<String> response = httpClient.send(request, BodyHandlers.ofString());
-			assertNotNull(response);
-			assertEquals(200, response.statusCode());
-			assertEquals(body, response.body());
-		} catch (java.net.http.HttpTimeoutException e) {
-			throw new AssertionError("Request timed out", e);
+		try (java.net.http.HttpClient httpClient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+					.uri(URI.create("http://localhost:" + PORT + "/echo"))
+					.POST(BodyPublishers.ofString(body))
+					.build();
+			try {
+				java.net.http.HttpResponse<String> response = httpClient.send(request, BodyHandlers.ofString());
+				assertNotNull(response);
+				assertEquals(200, response.statusCode());
+				assertEquals(body, response.body());
+			} catch (java.net.http.HttpTimeoutException e) {
+				throw new AssertionError("Request timed out", e);
+			}
 		}
 	}
 	
@@ -1049,15 +1070,16 @@ public class DeftSystemTest {
 			sb.append("line-").append(i).append("-payload\n");
 		}
 		String body = sb.toString();
-		java.net.http.HttpClient httpClient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-				.uri(URI.create("http://localhost:" + PORT + "/echo"))
-				.POST(BodyPublishers.ofString(body))
-				.build();
-		java.net.http.HttpResponse<String> response = httpClient.send(request, BodyHandlers.ofString());
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals(body, response.body());
+		try (java.net.http.HttpClient httpClient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+					.uri(URI.create("http://localhost:" + PORT + "/echo"))
+					.POST(BodyPublishers.ofString(body))
+					.build();
+			java.net.http.HttpResponse<String> response = httpClient.send(request, BodyHandlers.ofString());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals(body, response.body());
+		}
 	}
 
 	/**
@@ -1085,53 +1107,56 @@ public class DeftSystemTest {
 
 	@Test
 	public void authenticatedRequestHandlerTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/authenticated"))
-			.header("user", "Roger Schildmeijer")
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/authenticated"))
+				.header("user", "Roger Schildmeijer")
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		assertEquals("Roger Schildmeijer", response.body().trim());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+			assertEquals("Roger Schildmeijer", response.body().trim());
+		}
 	}
 	
 	@Test
 	public void notAuthenticatedRequestHandlerTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/authenticated"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/authenticated"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		assertNotNull(response);
-		assertEquals(403, response.statusCode());
-		assertEquals("Authentication failed", response.body().trim());
+			assertNotNull(response);
+			assertEquals(403, response.statusCode());
+			assertEquals("Authentication failed", response.body().trim());
+		}
 	}
 	
 	@Test
 	public void queryParamsTest() throws IOException, InterruptedException {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-			.uri(URI.create("http://localhost:" + PORT + "/query_params?key1=value1&key2=value2"))
-			.GET()
-			.build();
-		java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
+				.uri(URI.create("http://localhost:" + PORT + "/query_params?key1=value1&key2=value2"))
+				.GET()
+				.build();
+			java.net.http.HttpResponse<String> response = httpclient.send(request, HttpResponse.BodyHandlers.ofString());
 
-		String[] expectedHeaders = {"Server", "Date", "Content-Length", "Etag", "Connection"};
+			String[] expectedHeaders = {"Server", "Date", "Content-Length", "Etag", "Connection"};
 
-		assertEquals(200, response.statusCode());
+			assertEquals(200, response.statusCode());
 
-		for (String header : expectedHeaders) {
-			assertTrue(response.headers().firstValue(header).isPresent());
+			for (String header : expectedHeaders) {
+				assertTrue(response.headers().firstValue(header).isPresent());
+			}
+
+			final String expected = "value1 value2";
+			assertEquals(expected, response.body().trim());
+			assertEquals(expected.length()+"", response.headers().firstValue("Content-Length").orElse(null));
 		}
-
-		final String expected = "value1 value2";
-		assertEquals(expected, response.body().trim());
-		assertEquals(expected.length()+"", response.headers().firstValue("Content-Length").orElse(null));
 	}
 	
 	@Test
@@ -2590,18 +2615,18 @@ public class DeftSystemTest {
 		// check resolves real paths, not lexical ones). Regression for the symlink-traversal hole.
 		java.nio.file.Path webroot = java.nio.file.Files.createTempDirectory("dreft-webroot");
 		java.nio.file.Path outside = java.nio.file.Files.createTempDirectory("dreft-outside");
-		java.nio.file.Path secret = outside.resolve("secret.txt");
-		java.nio.file.Files.writeString(secret, "TOPSECRET");
-		java.nio.file.Path link = webroot.resolve("link.txt");
-		try {
-			java.nio.file.Files.createSymbolicLink(link, secret);
-		} catch (UnsupportedOperationException | IOException e) {
-			org.junit.Assume.assumeNoException("symbolic links not supported on this platform", e);
-			return;
-		}
-
 		org.deftserver.web.handler.StaticContentHandler handler = org.deftserver.web.handler.StaticContentHandler.getInstance();
 		try {
+			java.nio.file.Path secret = outside.resolve("secret.txt");
+			java.nio.file.Files.writeString(secret, "TOPSECRET");
+			java.nio.file.Path link = webroot.resolve("link.txt");
+			try {
+				java.nio.file.Files.createSymbolicLink(link, secret);
+			} catch (UnsupportedOperationException | IOException e) {
+				org.junit.Assume.assumeNoException("symbolic links not supported on this platform", e);
+				return;
+			}
+
 			handler.setStaticContentDir(webroot.toRealPath().toString());
 			String reqPath = webroot.toRealPath().resolve("link.txt").toString();
 			HttpRequest req = new HttpRequest("GET " + reqPath + " HTTP/1.1", java.util.Map.of("Host", "localhost"));
@@ -2613,17 +2638,29 @@ public class DeftSystemTest {
 				assertEquals(403, he.getStatusCode());
 			}
 		} finally {
-			// Restore the shared singleton's static dir for the other (HTTP) static tests.
 			handler.setStaticContentDir("src/test/resources");
+			deleteRecursively(webroot);
+			deleteRecursively(outside);
+		}
+	}
+
+	private static void deleteRecursively(java.nio.file.Path dir) throws IOException {
+		if (dir != null && java.nio.file.Files.exists(dir)) {
+			try (java.util.stream.Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(dir)) {
+				walk.sorted(java.util.Comparator.reverseOrder())
+					.forEach(p -> {
+						try {
+							java.nio.file.Files.deleteIfExists(p);
+						} catch (IOException ignore) { }
+					});
+			}
 		}
 	}
 
 	@Test
 	public void staticFileMimeTypeAliasesTest() throws Exception {
-		java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient();
-		
-		// Setup file extension to expected content type mappings
-		java.util.Map<String, String> testCases = java.util.Map.ofEntries(
+		try (java.net.http.HttpClient httpclient = java.net.http.HttpClient.newHttpClient()) {
+			java.util.Map<String, String> testCases = java.util.Map.ofEntries(
 			java.util.Map.entry("htm", "text/html; charset=utf-8"),
 			java.util.Map.entry("html", "text/html; charset=utf-8"),
 			java.util.Map.entry("jpg", "image/jpeg"),
@@ -2729,6 +2766,7 @@ public class DeftSystemTest {
 					tempFile.delete();
 				}
 			}
+		}
 		}
 	}
 

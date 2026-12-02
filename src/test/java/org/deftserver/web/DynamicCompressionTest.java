@@ -97,108 +97,103 @@ public class DynamicCompressionTest {
 
 	@Test
 	public void testGzipCompressionAndChunking() throws Exception {
-		HttpClient client = HttpClient.newBuilder()
+		try (HttpClient client = HttpClient.newBuilder()
 				.version(HttpClient.Version.HTTP_1_1)
-				.build();
+				.build()) {
+			HttpRequest request = HttpRequest.newBuilder()
+					.uri(URI.create("http://localhost:" + PORT + "/compress"))
+					.header("Accept-Encoding", "gzip")
+					.GET()
+					.build();
 
-		HttpRequest request = HttpRequest.newBuilder()
-				.uri(URI.create("http://localhost:" + PORT + "/compress"))
-				.header("Accept-Encoding", "gzip")
-				.GET()
-				.build();
+			HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
 
-		HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
-		
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		
-		// Verify standard headers are set correctly
-		String contentEncoding = response.headers().firstValue("Content-Encoding").orElse(null);
-		String transferEncoding = response.headers().firstValue("Transfer-Encoding").orElse(null);
-		
-		assertEquals("gzip", contentEncoding);
-		assertEquals("chunked", transferEncoding);
-		assertTrue(response.headers().firstValue("Content-Length").isEmpty());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
 
-		// Manually decompress the GZIP body to verify payload integrity
-		byte[] bodyBytes = response.body();
-		String decompressed = decompressGzip(bodyBytes);
-		
-		assertEquals(PAYLOAD, decompressed);
+			String contentEncoding = response.headers().firstValue("Content-Encoding").orElse(null);
+			String transferEncoding = response.headers().firstValue("Transfer-Encoding").orElse(null);
+
+			assertEquals("gzip", contentEncoding);
+			assertEquals("chunked", transferEncoding);
+			assertTrue(response.headers().firstValue("Content-Length").isEmpty());
+
+			byte[] bodyBytes = response.body();
+			String decompressed = decompressGzip(bodyBytes);
+
+			assertEquals(PAYLOAD, decompressed);
+		}
 	}
 
 	@Test
 	public void testNoCompressionWhenUnsupported() throws Exception {
-		HttpClient client = HttpClient.newBuilder()
+		try (HttpClient client = HttpClient.newBuilder()
 				.version(HttpClient.Version.HTTP_1_1)
-				.build();
+				.build()) {
+			HttpRequest request = HttpRequest.newBuilder()
+					.uri(URI.create("http://localhost:" + PORT + "/compress"))
+					.GET()
+					.build();
 
-		HttpRequest request = HttpRequest.newBuilder()
-				.uri(URI.create("http://localhost:" + PORT + "/compress"))
-				.GET() // No Accept-Encoding header
-				.build();
+			HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
 
-		HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-		
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		
-		// Verify compression is NOT applied
-		assertTrue(response.headers().firstValue("Content-Encoding").isEmpty());
-		
-		// Content-Length should be present and equal to payload size
-		String contentLength = response.headers().firstValue("Content-Length").orElse(null);
-		assertNotNull(contentLength);
-		assertEquals(String.valueOf(PAYLOAD.getBytes().length), contentLength);
-		assertEquals(PAYLOAD, response.body());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
+
+			assertTrue(response.headers().firstValue("Content-Encoding").isEmpty());
+
+			String contentLength = response.headers().firstValue("Content-Length").orElse(null);
+			assertNotNull(contentLength);
+			assertEquals(String.valueOf(PAYLOAD.getBytes().length), contentLength);
+			assertEquals(PAYLOAD, response.body());
+		}
 	}
 
 	@Test
 	public void testDoubleFinishResponseIsIdempotent() throws Exception {
-		HttpClient client = HttpClient.newBuilder()
+		try (HttpClient client = HttpClient.newBuilder()
 				.version(HttpClient.Version.HTTP_1_1)
-				.build();
+				.build()) {
+			HttpRequest request = HttpRequest.newBuilder()
+					.uri(URI.create("http://localhost:" + PORT + "/double_finish"))
+					.header("Accept-Encoding", "gzip")
+					.GET()
+					.build();
 
-		HttpRequest request = HttpRequest.newBuilder()
-				.uri(URI.create("http://localhost:" + PORT + "/double_finish"))
-				.header("Accept-Encoding", "gzip")
-				.GET()
-				.build();
+			HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
 
-		HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
-		
-		assertNotNull(response);
-		assertEquals(200, response.statusCode());
-		
-		String contentEncoding = response.headers().firstValue("Content-Encoding").orElse(null);
-		String transferEncoding = response.headers().firstValue("Transfer-Encoding").orElse(null);
-		
-		assertEquals("gzip", contentEncoding);
-		assertEquals("chunked", transferEncoding);
-		assertTrue(response.headers().firstValue("Content-Length").isEmpty());
+			assertNotNull(response);
+			assertEquals(200, response.statusCode());
 
-		byte[] bodyBytes = response.body();
-		String decompressed = decompressGzip(bodyBytes);
-		
-		assertEquals(PAYLOAD, decompressed);
+			String contentEncoding = response.headers().firstValue("Content-Encoding").orElse(null);
+			String transferEncoding = response.headers().firstValue("Transfer-Encoding").orElse(null);
+
+			assertEquals("gzip", contentEncoding);
+			assertEquals("chunked", transferEncoding);
+			assertTrue(response.headers().firstValue("Content-Length").isEmpty());
+
+			byte[] bodyBytes = response.body();
+			String decompressed = decompressGzip(bodyBytes);
+
+			assertEquals(PAYLOAD, decompressed);
+		}
 	}
 
 	@Test
 	public void testUppercaseContentTypeStillCompresses() throws Exception {
-		// Regression: the compressibility gate folds the media type case-insensitively, so a handler
-		// that sets "TEXT/Plain" (rather than lower-case "text/plain") must still get gzip+chunked.
-		HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
-		HttpRequest request = HttpRequest.newBuilder()
-				.uri(URI.create("http://localhost:" + PORT + "/uppercase_type"))
-				.header("Accept-Encoding", "gzip")
-				.GET()
-				.build();
-		HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
-		assertEquals(200, response.statusCode());
-		assertEquals("upper-case text/* must still compress", "gzip",
-			response.headers().firstValue("Content-Encoding").orElse(null));
-		assertEquals("chunked", response.headers().firstValue("Transfer-Encoding").orElse(null));
-		assertEquals(PAYLOAD, decompressGzip(response.body()));
+		try (HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()) {
+			HttpRequest request = HttpRequest.newBuilder()
+					.uri(URI.create("http://localhost:" + PORT + "/uppercase_type"))
+					.header("Accept-Encoding", "gzip")
+					.GET()
+					.build();
+			HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+			assertEquals(200, response.statusCode());
+			assertEquals("upper-case text/* must still compress", "gzip",
+				response.headers().firstValue("Content-Encoding").orElse(null));
+			assertEquals("chunked", response.headers().firstValue("Transfer-Encoding").orElse(null));
+			assertEquals(PAYLOAD, decompressGzip(response.body()));
+		}
 	}
 
 	private String decompressGzip(byte[] compressed) throws IOException {

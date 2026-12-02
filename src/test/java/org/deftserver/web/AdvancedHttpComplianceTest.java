@@ -352,45 +352,42 @@ public class AdvancedHttpComplianceTest {
 
 	@Test
 	public void testAdvancedContentNegotiation() throws Exception {
-		HttpClient client = HttpClient.newHttpClient();
+		try (HttpClient client = HttpClient.newHttpClient()) {
+			HttpRequest request1 = HttpRequest.newBuilder()
+					.uri(URI.create("http://localhost:" + PORT + "/compliance"))
+					.header("Accept-Language", "en-US;q=0.8, da;q=0.9")
+					.header("Accept-Charset", "iso-8859-1;q=0.5, utf-8;q=1.0")
+					.header("Accept-Encoding", "deflate;q=0.2, gzip;q=0.8")
+					.GET()
+					.build();
 
-		// Case 1: Preferences: Accept-Language da (q=0.9), en-US (q=0.8); supports "da", "en-US", "fr"
-		HttpRequest request1 = HttpRequest.newBuilder()
-				.uri(URI.create("http://localhost:" + PORT + "/compliance"))
-				.header("Accept-Language", "en-US;q=0.8, da;q=0.9")
-				.header("Accept-Charset", "iso-8859-1;q=0.5, utf-8;q=1.0")
-				.header("Accept-Encoding", "deflate;q=0.2, gzip;q=0.8")
-				.GET()
-				.build();
+			HttpResponse<String> response1 = client.send(request1, HttpResponse.BodyHandlers.ofString());
+			assertEquals(200, response1.statusCode());
+			assertEquals("da", response1.headers().firstValue("X-Language").orElse(null));
+			assertEquals("utf-8", response1.headers().firstValue("X-Charset").orElse(null));
+			assertEquals("gzip", response1.headers().firstValue("X-Encoding").orElse(null));
 
-		HttpResponse<String> response1 = client.send(request1, HttpResponse.BodyHandlers.ofString());
-		assertEquals(200, response1.statusCode());
-		assertEquals("da", response1.headers().firstValue("X-Language").orElse(null));
-		assertEquals("utf-8", response1.headers().firstValue("X-Charset").orElse(null));
-		assertEquals("gzip", response1.headers().firstValue("X-Encoding").orElse(null));
+			HttpRequest request2 = HttpRequest.newBuilder()
+					.uri(URI.create("http://localhost:" + PORT + "/compliance"))
+					.header("Accept-Language", "en;q=0.9")
+					.GET()
+					.build();
 
-		// Case 2: Language Prefix Matching (e.g. client accepts "en", should match supported "en-US")
-		HttpRequest request2 = HttpRequest.newBuilder()
-				.uri(URI.create("http://localhost:" + PORT + "/compliance"))
-				.header("Accept-Language", "en;q=0.9")
-				.GET()
-				.build();
+			HttpResponse<String> response2 = client.send(request2, HttpResponse.BodyHandlers.ofString());
+			assertEquals(200, response2.statusCode());
+			assertEquals("en-US", response2.headers().firstValue("X-Language").orElse(null));
 
-		HttpResponse<String> response2 = client.send(request2, HttpResponse.BodyHandlers.ofString());
-		assertEquals(200, response2.statusCode());
-		assertEquals("en-US", response2.headers().firstValue("X-Language").orElse(null));
+			HttpRequest request3 = HttpRequest.newBuilder()
+					.uri(URI.create("http://localhost:" + PORT + "/compliance"))
+					.header("Accept-Language", "da;q=0.0, fr;q=0.5")
+					.header("Accept-Encoding", "gzip;q=0.0")
+					.GET()
+					.build();
 
-		// Case 3: Filtering out weight 0.0 (unacceptable values)
-		HttpRequest request3 = HttpRequest.newBuilder()
-				.uri(URI.create("http://localhost:" + PORT + "/compliance"))
-				.header("Accept-Language", "da;q=0.0, fr;q=0.5")
-				.header("Accept-Encoding", "gzip;q=0.0") // gzip is unacceptable, should fall back to identity
-				.GET()
-				.build();
-
-		HttpResponse<String> response3 = client.send(request3, HttpResponse.BodyHandlers.ofString());
-		assertEquals(200, response3.statusCode());
-		assertEquals("fr", response3.headers().firstValue("X-Language").orElse(null)); // da was ignored due to q=0.0
-		assertEquals("identity", response3.headers().firstValue("X-Encoding").orElse(null)); // gzip ignored due to q=0.0
+			HttpResponse<String> response3 = client.send(request3, HttpResponse.BodyHandlers.ofString());
+			assertEquals(200, response3.statusCode());
+			assertEquals("fr", response3.headers().firstValue("X-Language").orElse(null));
+			assertEquals("identity", response3.headers().firstValue("X-Encoding").orElse(null));
+		}
 	}
 }

@@ -73,16 +73,7 @@ public final class H2SpecHarness {
 		HttpServer server = new HttpServer(application);
 		boolean tls = args.length > 1 && args[1].equalsIgnoreCase("tls");
 		if (tls) {
-			// HTTP/2 over TLS via ALPN, using the test keystore.
-			java.security.KeyStore ks = java.security.KeyStore.getInstance("PKCS12");
-			try (java.io.FileInputStream fis = new java.io.FileInputStream("src/test/resources/keystore.p12")) {
-				ks.load(fis, "password".toCharArray());
-			}
-			javax.net.ssl.KeyManagerFactory kmf = javax.net.ssl.KeyManagerFactory.getInstance("SunX509");
-			kmf.init(ks, "password".toCharArray());
-			javax.net.ssl.SSLContext sslContext = javax.net.ssl.SSLContext.getInstance("TLS");
-			sslContext.init(kmf.getKeyManagers(), null, null);
-			server.enableSSL(sslContext);
+			server.enableSSL(TestTlsSupport.createServerSslContext());
 		} else {
 			// Enable the h2c Upgrade so load testers that default to it (e.g. h2load) can connect over
 			// cleartext. h2spec uses prior-knowledge (sends the preface directly), so it is unaffected.

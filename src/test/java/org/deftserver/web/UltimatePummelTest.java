@@ -3,16 +3,11 @@ package org.deftserver.web;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -23,12 +18,9 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 
 import org.deftserver.web.handler.RequestHandler;
 import org.deftserver.web.handler.WebSocketHandler;
@@ -43,28 +35,14 @@ public class UltimatePummelTest {
 
 	static {
 		try {
-			SSLContext clientCtx = SSLContext.getInstance("TLS");
-			clientCtx.init(null, new TrustManager[]{new X509TrustManager() {
-				public void checkClientTrusted(X509Certificate[] c, String a) {}
-				public void checkServerTrusted(X509Certificate[] c, String a) {}
-				public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-			}}, new SecureRandom());
-			trustAllFactory = clientCtx.getSocketFactory();
+			trustAllFactory = TestTlsSupport.createTrustAllClientSslContext().getSocketFactory();
 		} catch (Exception e) {
 			throw new RuntimeException(e);
 		}
 	}
 
 	private static SSLContext createServerSSLContext() throws Exception {
-		KeyStore ks = KeyStore.getInstance("PKCS12");
-		try (FileInputStream fis = new FileInputStream("src/test/resources/keystore.p12")) {
-			ks.load(fis, "password".toCharArray());
-		}
-		KeyManagerFactory kmf = KeyManagerFactory.getInstance("SunX509");
-		kmf.init(ks, "password".toCharArray());
-		SSLContext serverCtx = SSLContext.getInstance("TLS");
-		serverCtx.init(kmf.getKeyManagers(), null, null);
-		return serverCtx;
+		return TestTlsSupport.createServerSslContext();
 	}
 
 	private static class EchoWs extends WebSocketHandler {
@@ -508,20 +486,17 @@ public class UltimatePummelTest {
 
 	@Test
 	public void ultimatePummelSingleReactor() throws Exception {
-		int port;
-		int sslPort;
-		try (ServerSocket probe = new ServerSocket(0)) { port = probe.getLocalPort(); }
-		try (ServerSocket probe = new ServerSocket(0)) { sslPort = probe.getLocalPort(); }
-
 		HttpServer s = new HttpServer(new Application(handlers()));
 		s.enableSSL(createServerSSLContext());
-		s.bind(port, false);
-		s.bind(sslPort);
+		s.bind(0, false);
+		s.bind(0, true);
+		int port = s.getPort(0);
+		int sslPort = s.getPort(1);
 		s.start(1);
 
 		try {
 			TestServerSupport.awaitListening(port);
-			TestServerSupport.awaitListening(sslPort);
+			TestServerSupport.awaitTlsListening(sslPort, TestTlsSupport.createTrustAllClientSslContext());
 			try (
 				ImpairmentProxy plainProxy = new ImpairmentProxy(port);
 				ImpairmentProxy sslProxy = new ImpairmentProxy(sslPort)
@@ -545,20 +520,17 @@ public class UltimatePummelTest {
 
 	@Test
 	public void ultimatePummelMultiReactor() throws Exception {
-		int port;
-		int sslPort;
-		try (ServerSocket probe = new ServerSocket(0)) { port = probe.getLocalPort(); }
-		try (ServerSocket probe = new ServerSocket(0)) { sslPort = probe.getLocalPort(); }
-
 		HttpServer s = new HttpServer(new Application(handlers()));
 		s.enableSSL(createServerSSLContext());
-		s.bind(port, false);
-		s.bind(sslPort);
+		s.bind(0, false);
+		s.bind(0, true);
+		int port = s.getPort(0);
+		int sslPort = s.getPort(1);
 		s.start(4);
 
 		try {
 			TestServerSupport.awaitListening(port);
-			TestServerSupport.awaitListening(sslPort);
+			TestServerSupport.awaitTlsListening(sslPort, TestTlsSupport.createTrustAllClientSslContext());
 			try (
 				ImpairmentProxy plainProxy = new ImpairmentProxy(port);
 				ImpairmentProxy sslProxy = new ImpairmentProxy(sslPort)

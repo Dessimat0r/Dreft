@@ -7,7 +7,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -88,11 +87,9 @@ public class ConcurrentLoadTest {
 
 	@BeforeClass
 	public static void setUp() throws Exception {
-		try (ServerSocket probe = new ServerSocket(0)) {
-			PORT = probe.getLocalPort();
-		}
 		server = new HttpServer(new Application(handlers()));
-		server.bind(PORT);
+		server.bind(0);
+		PORT = server.getPort();
 		server.start(1);
 		TestServerSupport.awaitListening(PORT);
 	}
@@ -302,10 +299,9 @@ public class ConcurrentLoadTest {
 	public void concurrentTrafficAcrossMultipleReactors() throws Exception {
 		// Exercise the multi-reactor accept path: N I/O loops sharing one ServerSocketChannel for
 		// OP_ACCEPT, with concurrent connections racing across them.
-		int mrPort;
-		try (ServerSocket probe = new ServerSocket(0)) { mrPort = probe.getLocalPort(); }
 		HttpServer mr = new HttpServer(new Application(handlers()));
-		mr.bind(mrPort);
+		mr.bind(0);
+		int mrPort = mr.getPort();
 		mr.start(4); // four reactor threads
 		try {
 			TestServerSupport.awaitListening(mrPort);

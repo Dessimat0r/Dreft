@@ -267,16 +267,15 @@ public class StaticContentCompressionTest {
 		
 		File cachedFile = new File(tempWebroot, ".dreft/main-stale.js.gzip");
 		assertTrue(cachedFile.exists());
-		long lastMod1 = cachedFile.lastModified();
-		
-		Thread.sleep(1010);
-		
+		long staleMod = cachedFile.lastModified() - 2000;
+		assertTrue(cachedFile.setLastModified(staleMod));
+
 		writeFile(new File(tempWebroot, "main-stale.js"), "new modified content console.log('hello');".repeat(100));
-		
+
 		RawResponse resp2 = sendRequest(tempWebroot.getAbsolutePath() + "/main-stale.js", "gzip");
 		assertEquals(200, resp2.statusCode);
-		
-		assertTrue(cachedFile.lastModified() > lastMod1);
+
+		assertTrue(cachedFile.lastModified() > staleMod);
 		
 		byte[] decompressed = HttpUtil.decompress(resp2.body, "gzip");
 		String decompressedStr = new String(decompressed, StandardCharsets.UTF_8);

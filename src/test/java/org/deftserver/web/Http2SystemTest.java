@@ -69,18 +69,9 @@ public class Http2SystemTest {
 		server = new HttpServer(application);
 		server.bind(0);
 		PORT = server.getPort();
+		server.start(1);
 
-		Thread.ofPlatform()
-			.name("HTTP2-I/O-Loop")
-			.start(() -> {
-				try {
-					server.start(1);
-				} catch (IOException e) {
-					e.printStackTrace();
-				}
-			});
-
-		Thread.sleep(1000);
+		TestServerSupport.awaitListening(PORT);
 	}
 
 	@AfterClass
@@ -91,7 +82,6 @@ public class Http2SystemTest {
 		if (tempFile != null && tempFile.exists()) {
 			tempFile.delete();
 		}
-		Thread.sleep(500);
 	}
 
 	private static Http2Frame readFrame(InputStream in) throws IOException {

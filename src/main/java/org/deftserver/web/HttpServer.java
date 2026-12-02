@@ -60,9 +60,13 @@ public class HttpServer {
 	}
 
 	public int getPort() {
-		if (serverChannels.isEmpty()) return -1;
+		return getPort(0);
+	}
+
+	public int getPort(int index) {
+		if (index < 0 || index >= serverChannels.size()) return -1;
 		try {
-			return serverChannels.get(0).socket().getLocalPort();
+			return serverChannels.get(index).socket().getLocalPort();
 		} catch (UnsupportedOperationException e) {
 			return -1;
 		}

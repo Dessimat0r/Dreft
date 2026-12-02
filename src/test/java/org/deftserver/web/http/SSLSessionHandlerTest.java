@@ -3,19 +3,14 @@ package org.deftserver.web.http;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
-import java.io.FileInputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
-import java.security.KeyStore;
-import java.security.cert.X509Certificate;
-import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 
 import org.deftserver.io.IOLoop;
+import org.deftserver.web.TestTlsSupport;
 import org.junit.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,26 +20,8 @@ public class SSLSessionHandlerTest {
 
 	@Test
 	public void testInMemoryHandshakeAndDataTransfer() throws Exception {
-		// 1. Initialize Server SSLContext
-		KeyStore ks = KeyStore.getInstance("PKCS12");
-		try (FileInputStream fis = new FileInputStream("src/test/resources/keystore.p12")) {
-			ks.load(fis, "password".toCharArray());
-		}
-		KeyManagerFactory kmf = KeyManagerFactory.getInstance("SunX509");
-		kmf.init(ks, "password".toCharArray());
-		SSLContext serverCtx = SSLContext.getInstance("TLS");
-		serverCtx.init(kmf.getKeyManagers(), null, null);
-
-		// 2. Initialize Client SSLContext (Trust All for testing)
-		SSLContext clientCtx = SSLContext.getInstance("TLS");
-		TrustManager[] trustAll = new TrustManager[] {
-			new X509TrustManager() {
-				public X509Certificate[] getAcceptedIssuers() { return null; }
-				public void checkClientTrusted(X509Certificate[] certs, String authType) {}
-				public void checkServerTrusted(X509Certificate[] certs, String authType) {}
-			}
-		};
-		clientCtx.init(null, trustAll, null);
+		SSLContext serverCtx = TestTlsSupport.createServerSslContext();
+		SSLContext clientCtx = TestTlsSupport.createTrustAllClientSslContext();
 
 		// 3. Create Client and Server Engines
 		SSLEngine clientEngine = clientCtx.createSSLEngine();

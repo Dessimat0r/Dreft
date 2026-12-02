@@ -2,23 +2,17 @@ package org.deftserver.web;
 
 import static org.junit.Assert.assertTrue;
 
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
-import java.security.cert.X509Certificate;
 import java.util.HashMap;
 import java.util.Map;
 
-import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 
 import org.deftserver.web.handler.RequestHandler;
 import org.deftserver.web.http.HttpRequest;
@@ -50,45 +44,24 @@ public class TlsCoalescedCloseNotifyTest {
 		reqHandlers.put("/", new HelloHandler());
 		Application application = new Application(reqHandlers);
 
-		KeyStore ks = KeyStore.getInstance("PKCS12");
-		try (FileInputStream fis = new FileInputStream("src/test/resources/keystore.p12")) {
-			ks.load(fis, "password".toCharArray());
-		}
-		KeyManagerFactory kmf = KeyManagerFactory.getInstance("SunX509");
-		kmf.init(ks, "password".toCharArray());
-		SSLContext sslContext = SSLContext.getInstance("TLS");
-		sslContext.init(kmf.getKeyManagers(), null, null);
+		SSLContext sslContext = TestTlsSupport.createServerSslContext();
 
 		server = new HttpServer(application);
 		server.enableSSL(sslContext);
 		server.bind(0);
 		PORT = server.getPort();
-
-		Thread.ofPlatform().name("Coalesced-Close-I/O-Loop").start(() -> {
-			try { server.start(1); } catch (IOException e) { e.printStackTrace(); }
-		});
-		Thread.sleep(1000);
+		server.start(1);
+		TestServerSupport.awaitTlsListening(PORT, TestTlsSupport.createTrustAllClientSslContext());
 	}
 
 	@AfterClass
 	public static void tearDown() throws Exception {
 		if (server != null) server.stop();
-		Thread.sleep(300);
-	}
-
-	private static SSLContext trustAllContext() throws Exception {
-		SSLContext ctx = SSLContext.getInstance("TLS");
-		ctx.init(null, new TrustManager[] { new X509TrustManager() {
-			public X509Certificate[] getAcceptedIssuers() { return null; }
-			public void checkClientTrusted(X509Certificate[] c, String a) {}
-			public void checkServerTrusted(X509Certificate[] c, String a) {}
-		} }, null);
-		return ctx;
 	}
 
 	@Test
 	public void requestCoalescedWithCloseNotifyIsStillAnswered() throws Exception {
-		SSLEngine engine = trustAllContext().createSSLEngine("localhost", PORT);
+		SSLEngine engine = TestTlsSupport.createTrustAllClientSslContext().createSSLEngine("localhost", PORT);
 		engine.setUseClientMode(true);
 
 		int pkt = engine.getSession().getPacketBufferSize();
@@ -121,8 +94,10 @@ public class TlsCoalescedCloseNotifyTest {
 						out.flush();
 					}
 					case NEED_UNWRAP -> {
-						int n = readSome(in, peerNet);
-						if (n < 0) throw new IOException("EOF during handshake");
+						if (peerNet.position() == 0) {
+							int n = readSome(in, peerNet);
+							if (n < 0) throw new IOException("EOF during handshake");
+						}
 						peerNet.flip();
 						SSLEngineResult r;
 						do {
@@ -136,6 +111,10 @@ public class TlsCoalescedCloseNotifyTest {
 						} while (r.getStatus() == SSLEngineResult.Status.OK && peerNet.hasRemaining()
 								&& hs == SSLEngineResult.HandshakeStatus.NEED_UNWRAP);
 						peerNet.compact();
+						if (r.getStatus() == SSLEngineResult.Status.BUFFER_UNDERFLOW) {
+							int n = readSome(in, peerNet);
+							if (n < 0) throw new IOException("EOF during handshake");
+						}
 					}
 					case NEED_TASK -> {
 						Runnable t;

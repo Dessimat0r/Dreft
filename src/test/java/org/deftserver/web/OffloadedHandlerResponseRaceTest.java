@@ -5,7 +5,6 @@ import static org.junit.Assert.assertEquals;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -54,7 +53,6 @@ public class OffloadedHandlerResponseRaceTest {
 
 	@BeforeClass
 	public static void setUp() throws Exception {
-		try (ServerSocket probe = new ServerSocket(0)) { PORT = probe.getLocalPort(); }
 		Map<String, RequestHandler> h = new HashMap<>();
 		h.put("/echo", new RequestHandler() {
 			@Override public void post(HttpRequest q, HttpResponse r) { r.write(q.getBody()); }
@@ -63,7 +61,8 @@ public class OffloadedHandlerResponseRaceTest {
 			@Override public void get(HttpRequest q, HttpResponse r) { r.write(BIG); }
 		});
 		server = new HttpServer(new Application(h));
-		server.bind(PORT);
+		server.bind(0);
+		PORT = server.getPort();
 		server.start(1);
 		TestServerSupport.awaitListening(PORT);
 	}
