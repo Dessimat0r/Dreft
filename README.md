@@ -144,6 +144,15 @@ examples/form-stuff/run.sh
 
 Dependencies: JUnit 4 (test), Logback, `zstjd` (optional), `brotjli` (optional).
 
+`zstjd` (Zstd) and `brotjli` (Brotli) are our own libraries and are not yet published to a Maven repository. Dreft needs them installed in your local Maven repository to compile; at runtime they are optional (without them Dreft serves gzip/identity only). If you have their source checkouts (default `../zstjd` and `../brotjli`) or their jars:
+
+```bash
+scripts/install-compression-libs.sh                                   # from ../zstjd and ../brotjli checkouts
+scripts/install-compression-libs.sh zstjd=/path/zstjd-0.2.0.jar brotjli=/path/brotjli-0.2.0.jar
+```
+
+Tests that need a library are skipped automatically if it is missing. TLS tests generate a throwaway self-signed keystore at `target/test-keystore.p12` on first use (via `keytool`), so no keystore needs to be committed.
+
 ## Test Suite
 
 - **424 tests** across 50+ source files — true integration tests against real sockets on ephemeral ports

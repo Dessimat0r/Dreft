@@ -208,6 +208,7 @@ public class CompressionIntegrationTest {
 
 	@Test
 	public void testOutboundCompressionZstd() throws Exception {
+		org.junit.Assume.assumeTrue(org.deftserver.util.HttpUtil.isZstdSupported());
 		String req = "GET /compress HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: zstd, gzip;q=0.5\r\nConnection: close\r\n\r\n";
 		RawResponse resp = sendRequest(req);
 		assertEquals(200, resp.statusCode);
@@ -312,6 +313,7 @@ public class CompressionIntegrationTest {
 
 	@Test
 	public void testInboundDecompressionZstd() throws Exception {
+		org.junit.Assume.assumeTrue(org.deftserver.util.HttpUtil.isZstdSupported());
 		String payload = "hello zstd server";
 		byte[] compressed = org.zstjd.Zstd.compress(payload.getBytes(StandardCharsets.UTF_8));
 		ByteArrayOutputStream reqOut = new ByteArrayOutputStream();
@@ -329,6 +331,7 @@ public class CompressionIntegrationTest {
 
 	@Test
 	public void testInboundDecompressionMultipart() throws Exception {
+		org.junit.Assume.assumeTrue(org.deftserver.util.HttpUtil.isZstdSupported());
 		String boundary = "----WebKitFormBoundaryE1992";
 		String partHeader = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file1\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\n";
 		String partContent = "some file data here";
@@ -355,6 +358,7 @@ public class CompressionIntegrationTest {
 
 	@Test
 	public void testZipBombDecompressionDefense() throws Exception {
+		org.junit.Assume.assumeTrue(org.deftserver.util.HttpUtil.isZstdSupported());
 		// A highly compressed payload of 1,000,000 zeros (small compressed, large expanded)
 		byte[] largePayload = new byte[17 * 1024 * 1024]; // 17 MB (exceeds MAX_BODY_SIZE = 16 MB)
 		byte[] compressed = org.zstjd.Zstd.compress(largePayload);

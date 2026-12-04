@@ -503,6 +503,7 @@ public class Http2ComplianceTest {
 	}
 
 	@Test public void brotliNegotiatedOverHttp2() throws Exception {
+		org.junit.Assume.assumeTrue(org.deftserver.util.HttpUtil.isBrotliSupported());
 		String enc = contentEncodingFor("gzip, deflate, br, zstd");
 		assertEquals("must negotiate brotli (br) when offered", "br", enc);
 
@@ -511,6 +512,7 @@ public class Http2ComplianceTest {
 	}
 
 	@Test public void textResponseBrotliWhenOffered() throws Exception {
+		org.junit.Assume.assumeTrue(org.deftserver.util.HttpUtil.isBrotliSupported());
 		byte[] br = fetchTextBodyOfEncoding("br");
 		assertEquals("brotli body must inflate to the original", TEXT_BODY,
 			new String(debrotli(br), StandardCharsets.UTF_8));
